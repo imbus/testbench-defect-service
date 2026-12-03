@@ -73,6 +73,9 @@ a = Analysis(
         "IPython",
         "ipykernel",
         "notebook",
+        # No longer a dependency. Sanic imports it on startup when present, so a copy left
+        # in the build environment would get bundled without its data files.
+        "sanic_ext",
     ],
     noarchive=False,
 )

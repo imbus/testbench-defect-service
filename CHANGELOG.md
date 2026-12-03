@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under `/docs` are now served by the service itself instead of `sanic-ext`, and
   `pre-commit` (which needs PyYAML) is left out of the `dev` extra on Python 3.15.
   Install it separately there, for example with `pipx install pre-commit`.
+- The service no longer starts with `sanic-ext` when it is still installed in the
+  environment. A leftover copy made the binary build fail at startup with
+  `FileNotFoundError: ... sanic_ext\extensions\openapi\ui/redoc.html`, and in a
+  Python environment it clashed with the `/docs` routes. The binary build also
+  leaves `sanic_ext` out.
 
 ### Removed
 

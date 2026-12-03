@@ -58,6 +58,10 @@ def create_app(name: str, config: AppConfig | None = None) -> Sanic:
 
     # Apply configuration after Sanic initialization
     app.update_config(config)
+    # The service serves its own docs (see docs.py) and does not use sanic-ext. Sanic loads
+    # sanic-ext whenever it is importable, and a stale copy breaks startup (e.g. a frozen
+    # build that bundles its modules without the openapi/ui files), so never load it.
+    app.config.AUTO_EXTEND = False
 
     # Validate dependencies
     check_dependencies(app)

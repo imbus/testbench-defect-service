@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -50,3 +51,27 @@ def test_swagger_config_matches_previous_defaults() -> None:
         "operationsSorter": "alpha",
         "docExpansion": "full",
     }
+
+
+@pytest.mark.unit
+def test_app_never_loads_sanic_ext(tmp_path: Path) -> None:
+    # A sanic-ext left in the environment must not be attached on startup: a frozen build
+    # bundles its modules without the openapi/ui files and then fails to serve.
+    from sanic.application.ext import setup_ext  # noqa: PLC0415
+
+    from testbench_defect_service.app import create_app  # noqa: PLC0415
+    from testbench_defect_service.config import AppConfig  # noqa: PLC0415
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "[testbench-defect-service]\n"
+        "[testbench-defect-service.client_config]\n"
+        f"defects_path = '{tmp_path.as_posix()}'\n"
+        "control_fields = {}\n",
+        encoding="utf-8",
+    )
+    app = create_app("test_no_sanic_ext", AppConfig(config_path=config_path))
+    setup_ext(app)
+
+    assert app.config.AUTO_EXTEND is False
+    assert getattr(app, "_ext", None) is None
