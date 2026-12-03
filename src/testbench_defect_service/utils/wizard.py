@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
@@ -25,7 +26,41 @@ SCHEMA_KEYS = {
     "REQUIRED": "required",
     "PATH_TYPE": "path_type",  # "file" or "directory" (default: "directory")
     "WIZARD_CHOICES": "wizard_choices",  # subset of Literal values shown in the wizard
+    # Common values of a free-text field, offered as a selection with an "other" escape.
+    # Each entry is a value, or a {"value": ..., "title": ...} mapping.
+    "WIZARD_SUGGESTIONS": "wizard_suggestions",
+    "WIZARD_OTHER_LABEL": "wizard_other_label",  # title of the "type another value" choice
+    "WIZARD_INTRO": "wizard_intro",  # text shown once before a list of items is prompted
+    "ITEM_HEADER": "item_header",  # header of each new list item; may use {n}
 }
+
+#: Labels and prompts may name values answered earlier, such as ``'{name}'``. Each item of a
+#: list sees its own answers and those of the item it is nested in, so a transition prompt
+#: can name the control field it belongs to.
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+def render_prompt(text: str, values: dict[str, Any] | None) -> str:
+    """Fill ``{key}`` placeholders in *text* from *values*; unknown keys are left as they are."""
+    if not values or "{" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        value = values.get(match.group(1))
+        if value is None or isinstance(value, (dict, list)):
+            return match.group(0)
+        return str(value)
+
+    return _PLACEHOLDER.sub(_replace, text)
+
+
+def scalar_answers(config_dict: dict[str, Any]) -> dict[str, Any]:
+    """The answers of *config_dict* that can be named in a prompt."""
+    return {
+        key: value
+        for key, value in config_dict.items()
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+    }
 
 
 class FieldPromptOptions(TypedDict, total=False):
@@ -431,7 +466,10 @@ def select_items_for_action(
 
 
 def handle_existing_list_of_models(
-    existing: list[dict | BaseModel], item_class: type[BaseModel], item_label: str
+    existing: list[dict | BaseModel],
+    item_class: type[BaseModel],
+    item_label: str,
+    template_values: dict[str, Any] | None = None,
 ) -> list[dict] | None:
     """Handle existing list of models for editing/removal.
 
@@ -477,7 +515,10 @@ def handle_existing_list_of_models(
         item_name = existing_item.get("name", f"{item_label} {i + 1}")
         click.echo(f"\n--- Editing: {item_name} ---")
         edited_item = prompt_model_fields(
-            item_class, existing_config=existing_item, section_label=None
+            item_class,
+            existing_config=existing_item,
+            section_label=None,
+            template_values=template_values,
         )
         if edited_item is None:
             click.echo("\n⚠️  Edit cancelled. Keeping original item.")
@@ -493,6 +534,7 @@ def prompt_list_of_models(
     item_label: str,
     existing: list[dict | BaseModel] | None = None,
     schema_extra: dict[str, Any] | None = None,
+    template_values: dict[str, Any] | None = None,
 ) -> list[dict] | None:
     """Prompt user to configure a list of BaseModel items interactively.
 
@@ -501,18 +543,31 @@ def prompt_list_of_models(
         item_label: Display label for items (e.g., "User Defined Attribute")
         existing: Existing list of items from config
         schema_extra: json_schema_extra metadata for custom prompts
+        template_values: Answers of the enclosing item, for ``{placeholders}`` in prompts
 
     Returns:
         List of dictionaries representing configured items, or None if cancelled
     """
     schema_extra = schema_extra or {}
-    add_prompt = schema_extra.get("add_prompt", f"Would you like to add a {item_label}?")
-    add_another_prompt = schema_extra.get("add_another_prompt", f"Add another {item_label}?")
+    item_label = render_prompt(item_label, template_values)
+    add_prompt = render_prompt(
+        schema_extra.get("add_prompt", f"Would you like to add a {item_label}?"), template_values
+    )
+    add_another_prompt = render_prompt(
+        schema_extra.get("add_another_prompt", f"Add another {item_label}?"), template_values
+    )
+    item_header = schema_extra.get(SCHEMA_KEYS["ITEM_HEADER"], f"New {item_label} {{n}}")
+    intro = schema_extra.get(SCHEMA_KEYS["WIZARD_INTRO"])
+
+    if intro:
+        click.echo(f"\nℹ️  {render_prompt(intro, template_values)}")  # noqa: RUF001
 
     result: list[dict] = []
 
     if existing:
-        existing_result = handle_existing_list_of_models(existing, item_class, item_label)
+        existing_result = handle_existing_list_of_models(
+            existing, item_class, item_label, template_values
+        )
         if existing_result is None:
             return None
         result = existing_result
@@ -527,8 +582,14 @@ def prompt_list_of_models(
         if not should_add:
             break
 
-        click.echo(f"\n--- New {item_label} {len(result) + 1} ---")
-        item_config = prompt_model_fields(item_class, existing_config=None, section_label=None)
+        header = render_prompt(item_header, {**(template_values or {}), "n": len(result) + 1})
+        click.echo(f"\n--- {header} ---")
+        item_config = prompt_model_fields(
+            item_class,
+            existing_config=None,
+            section_label=None,
+            template_values=template_values,
+        )
         if item_config is None:
             return None
 
@@ -842,6 +903,7 @@ def is_nested_model(field_info: FieldInfo) -> bool:
 def handle_list_of_models(
     field_info: FieldInfo,
     field_value: Any,
+    template_values: dict[str, Any] | None = None,
 ) -> list[dict] | None:
     """Handle list[BaseModel] fields (auto-detected by type).
 
@@ -853,7 +915,7 @@ def handle_list_of_models(
     args = get_args(field_type)
     item_class = args[0]
     item_label = schema_extra.get(SCHEMA_KEYS["ITEM_LABEL"], item_class.__name__)
-    return prompt_list_of_models(item_class, item_label, field_value, schema_extra)
+    return prompt_list_of_models(item_class, item_label, field_value, schema_extra, template_values)
 
 
 def handle_dict_of_models(
@@ -960,6 +1022,44 @@ def prompt_enum_field(field_type: type[Enum], description: str, default: Any) ->
     return questionary.select(f"{description}:", choices=choices, default=default_val).ask()
 
 
+_OTHER_VALUE = object()
+
+
+def prompt_suggested_field(
+    description: str,
+    suggestions: list[Any],
+    default: Any,
+    other_label: str | None = None,
+) -> Any:
+    """Offer the common values of a free-text field as a selection, with a way out.
+
+    A current value that is not among the suggestions is offered first, as it is, so an
+    edit never silently swaps it for a suggestion that merely looks alike.
+    """
+    choices: list[Choice] = []
+    known: list[str] = []
+    for suggestion in suggestions:
+        if isinstance(suggestion, dict):
+            value = str(suggestion["value"])
+            title = str(suggestion.get("title", value))
+        else:
+            value = title = str(suggestion)
+        known.append(value)
+        choices.append(Choice(title=title, value=value))
+
+    current = str(default) if default not in (None, "") else None
+    if current is not None and current not in known:
+        choices.insert(0, Choice(title=f"{current} (current value)", value=current))
+    choices.append(Choice(title=other_label or "Other (type a value)", value=_OTHER_VALUE))
+
+    answer = questionary.select(
+        f"{description}:", choices=choices, default=current if current else None
+    ).ask()
+    if answer is not _OTHER_VALUE:
+        return answer
+    return questionary.text(f"{description} (type it):").ask()
+
+
 def prompt_bool_field(description: str, default: Any) -> Any:
     default_bool = bool(default) if default is not None else False
     return questionary.confirm(f"{description}:", default=default_bool).ask()
@@ -982,6 +1082,7 @@ def prompt_single_field(  # noqa
     field_overrides: dict[str, FieldPromptOptions],
     config_class: type[BaseModel],
     config_dict: dict[str, Any],
+    template_values: dict[str, Any] | None = None,
 ) -> Any | None:
     """Prompt for a single field value with validation.
 
@@ -994,19 +1095,30 @@ def prompt_single_field(  # noqa
 
     field_type = get_field_type(field_info)
     origin = get_origin(field_type)
-    description = get_field_description(field_name, field_info, field_overrides)
+    description = render_prompt(
+        get_field_description(field_name, field_info, field_overrides), template_values
+    )
     default_value = resolve_field_default(
         field_name, field_info, field_value, None, field_overrides=field_overrides
     )
     default_display = format_default_value(default_value)
     is_required = is_field_required(field_name, field_info, field_overrides)
     custom_validator = field_overrides.get(field_name, {}).get("validate")
+    schema_extra = get_field_extra(field_info)
+    suggestions = schema_extra.get(SCHEMA_KEYS["WIZARD_SUGGESTIONS"])
 
     while True:
         try:
             raw_answer: Any = None
 
-            if origin is Literal:
+            if suggestions and field_type is str:
+                raw_answer = prompt_suggested_field(
+                    description,
+                    suggestions,
+                    default_value,
+                    schema_extra.get(SCHEMA_KEYS["WIZARD_OTHER_LABEL"]),
+                )
+            elif origin is Literal:
                 wizard_choices = get_field_extra(field_info).get(SCHEMA_KEYS["WIZARD_CHOICES"])
                 raw_answer = prompt_literal_field(
                     field_type, description, default_value, wizard_choices
@@ -1016,7 +1128,6 @@ def prompt_single_field(  # noqa
             elif field_type is bool:
                 raw_answer = prompt_bool_field(description, default_value)
             elif field_type is Path:
-                schema_extra = get_field_extra(field_info)
                 only_dirs = schema_extra.get(SCHEMA_KEYS["PATH_TYPE"], "directory") != "file"
                 raw_answer = prompt_path_field(description, default_display, only_dirs)
             elif is_sensitive_field(field_name, field_info):
@@ -1102,8 +1213,13 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
     skip_fields: set[str] | None = None,
     field_overrides: dict[str, FieldPromptOptions] | None = None,
     allowed_fields: set[str] | None = None,
+    template_values: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Interactively collect configuration values based on a Pydantic model."""
+    """Interactively collect configuration values based on a Pydantic model.
+
+    *template_values* are the answers of the item this model is nested in. Together with
+    the answers given so far they fill ``{placeholders}`` in labels and prompts.
+    """
 
     existing = existing_config or {}
     skip_fields = skip_fields or set()
@@ -1140,8 +1256,10 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
                     click.echo(f"✓ Using {env_var} from environment for {field_name}")
                     continue
 
+                answered = {**(template_values or {}), **scalar_answers(config_dict)}
+
                 if is_list_of_models(field_info):
-                    result = handle_list_of_models(field_info, field_value)
+                    result = handle_list_of_models(field_info, field_value, answered)
                     if result is None:
                         return None
                     config_dict[field_name] = result
@@ -1180,6 +1298,7 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
                     field_overrides,
                     config_class,
                     config_dict,
+                    answered,
                 )
                 if answer is not None:
                     config_dict[field_name] = answer

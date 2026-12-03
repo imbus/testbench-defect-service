@@ -3,7 +3,15 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
 
 from testbench_defect_service.log import logger
 from testbench_defect_service.models.config import PhaseCommands
@@ -284,23 +292,60 @@ class LegacyExcelConfigMixin:
 
 
 class Transition(BaseModel):
-    from_state: str
-    to_state: str
+    # The wizard prompts a transition inside its control field, so `{name}` is that field's.
+    from_state: str = Field(json_schema_extra={"label": "From '{name}' value"})
+    to_state: str = Field(json_schema_extra={"label": "To '{name}' value"})
+
+
+#: The control fields TestBench asks for when it syncs defects, offered by the wizard.
+#: `class` is accepted as well (see `control_field_names_match`) but not suggested.
+_TESTBENCH_CONTROL_FIELDS: list[JsonValue] = [
+    {"value": "status", "title": "status          → TestBench defect status"},
+    {"value": "priority", "title": "priority        → TestBench defect priority"},
+    {"value": "classification", "title": "classification  → TestBench defect classification"},
+]
+
+#: The wizard prompts for the control fields of the global config and of each project alike.
+CONTROL_FIELDS_WIZARD_EXTRA: dict[str, Any] = {
+    "item_label": "Control Field",
+    "wizard_intro": (
+        "Control fields link a TestBench defect field (status, priority, classification) "
+        "to an Excel column and its allowed values. You set them up one at a time."
+    ),
+    "add_prompt": "Add a control field?",
+    "add_another_prompt": "Add another control field?",
+    "item_header": "Control field {n}",
+}
 
 
 class ControlFields(BaseModel):
-    name: str = Field(description="Control field name (e.g. 'status', 'severity')")
-    column_number: int = Field(description="Column number in the Excel file for this field")
+    name: str = Field(
+        description="Control field name, as TestBench sends it (e.g. 'status')",
+        json_schema_extra={
+            "label": "Which TestBench defect field is this",
+            "wizard_suggestions": _TESTBENCH_CONTROL_FIELDS,
+            "wizard_other_label": "Another name (as TestBench sends it)",
+        },
+    )
+    column_number: int = Field(
+        description="Column number in the Excel file for this field",
+        json_schema_extra={"label": "Excel column number that holds '{name}'"},
+    )
     values: list[str] = Field(
-        default_factory=list, description="Allowed values for this control field (comma-separated)"
+        default_factory=list,
+        description="Allowed values for this control field (comma-separated)",
+        json_schema_extra={
+            "label": "Allowed '{name}' values, comma-separated (e.g. New,Open,Closed)"
+        },
     )
     transitions: list[Transition] = Field(
         default_factory=list,
         description="Allowed state transitions for this control field",
         json_schema_extra={
             "item_label": "State Transition",
-            "add_prompt": "Would you like to add a state transition for this control field?",
-            "add_another_prompt": "Add another state transition for this control field?",
+            "add_prompt": "Restrict how '{name}' may change? (add a state transition)",
+            "add_another_prompt": "Add another '{name}' transition?",
+            "item_header": "'{name}' transition {n}",
         },
     )
 
@@ -401,7 +446,7 @@ class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
     control_fields: list[ControlFields] | None = Field(
         default=None,
         description="List of control fields for this project.",
-        json_schema_extra={"item_label": "Control Field"},
+        json_schema_extra=CONTROL_FIELDS_WIZARD_EXTRA,
     )
 
     id_column_no: int | None = Field(
@@ -571,7 +616,7 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
     control_fields: list[ControlFields] = Field(
         default_factory=list,
         description="List of control fields.",
-        json_schema_extra={"item_label": "Control Field"},
+        json_schema_extra=CONTROL_FIELDS_WIZARD_EXTRA,
     )
 
     id_column_no: int = Field(

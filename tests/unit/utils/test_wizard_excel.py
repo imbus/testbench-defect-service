@@ -11,6 +11,7 @@ import pytest
 import questionary
 
 from testbench_defect_service.clients.excel.config import (
+    ControlFields,
     ExcelDefectClientConfig,
     ProjectConfig,
     UserDefiendAttributes,
@@ -109,13 +110,10 @@ class TestTransitionsAreControlFieldOnly:
         script = WizardScript(
             [
                 EXCEL_PATH_RULE,
-                ("add a Control Field", True),
-                ("Control field name", "status"),
-                ("Column number in the Excel file for this field", "7"),
-                ("Allowed values", "Open,Closed"),
+                *_status_field_rules(),
                 ("add a state transition", True),
-                ("From State", "Open"),
-                ("To State", "Closed"),
+                ("From 'status' value", "Open"),
+                ("To 'status' value", "Closed"),
             ]
         ).install(monkeypatch)
         result = wizard.prompt_model_fields(ExcelDefectClientConfig)
@@ -133,7 +131,90 @@ class TestTransitionsAreControlFieldOnly:
 
         transition_prompts = script.matching("transition")
         assert transition_prompts
-        assert all("control field" in message.lower() for message in transition_prompts)
+        assert all("'status'" in message for message in transition_prompts)
+
+
+def _status_field_rules() -> list[tuple[str, Any]]:
+    return [
+        ("Add a control field", True),
+        ("Which TestBench defect field", "status"),
+        ("Excel column number", "7"),
+        ("Allowed 'status' values", "Open,Closed"),
+    ]
+
+
+class TestControlFieldPrompts:
+    def test_the_testbench_field_is_picked_from_a_selection(self, monkeypatch):
+        script = WizardScript([EXCEL_PATH_RULE, *_status_field_rules()]).install(monkeypatch)
+        wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert script.kinds_for("Which TestBench defect field") == ["select"]
+
+    def test_prompts_after_the_name_say_which_field_they_configure(self, monkeypatch):
+        script = WizardScript([EXCEL_PATH_RULE, *_status_field_rules()]).install(monkeypatch)
+        wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert script.matching("Excel column number that holds 'status'")
+        assert script.matching("Allowed 'status' values")
+        assert script.matching("'status' may change")
+        assert script.matching("{name}") == []
+
+    def test_an_unlisted_name_can_be_typed(self, monkeypatch):
+        script = WizardScript(
+            [
+                EXCEL_PATH_RULE,
+                ("Add a control field", True),
+                ("Which TestBench defect field", wizard._OTHER_VALUE),
+                ("(type it)", "severity"),
+                ("Excel column number", "8"),
+            ]
+        ).install(monkeypatch)
+        result = wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert result is not None
+        assert result["control_fields"][0]["name"] == "severity"
+        assert script.matching("holds 'severity'")
+
+    def test_editing_keeps_a_legacy_name_that_is_not_suggested(self, monkeypatch):
+        """`class` must not be swapped for the look-alike suggestion `classification`."""
+        captured: dict[str, Any] = {}
+        real_select = wizard.prompt_suggested_field
+
+        def _spy(description, suggestions, default, other_label=None):
+            captured["default"] = default
+            return real_select(description, suggestions, default, other_label)
+
+        monkeypatch.setattr(wizard, "prompt_suggested_field", _spy)
+        WizardScript().install(monkeypatch)
+        monkeypatch.setattr(
+            wizard.questionary,
+            "select",
+            lambda message, choices, default=None, **_: _Fixed(default),
+        )
+
+        result = wizard.prompt_model_fields(
+            ControlFields, existing_config={"name": "class", "column_number": 4}
+        )
+
+        assert captured["default"] == "class"
+        assert result is not None
+        assert result["name"] == "class"
+
+
+class _Fixed:
+    def __init__(self, value: Any):
+        self._value = value
+
+    def ask(self) -> Any:
+        return self._value
+
+
+class TestRenderPrompt:
+    def test_known_placeholders_are_filled(self):
+        assert wizard.render_prompt("holds '{name}'", {"name": "status"}) == "holds 'status'"
+
+    def test_unknown_placeholders_are_left_alone(self):
+        assert wizard.render_prompt("x {other}", {"name": "status"}) == "x {other}"
 
     def test_existing_legacy_transitions_are_preserved(self, monkeypatch):
         """Hiding a field from the wizard must not silently discard its configured value."""
