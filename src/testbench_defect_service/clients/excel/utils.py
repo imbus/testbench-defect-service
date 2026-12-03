@@ -3,7 +3,7 @@ import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import openpyxl
 import pandas as pd
@@ -449,7 +449,7 @@ def add_defect_to_dataframe(
 
     defect_info_data_frame = create_defect_data_frame(defect, config, defect_id, protocol)
 
-    return pd.concat([df, defect_info_data_frame], ignore_index=True)
+    return cast(pd.DataFrame, pd.concat([df, defect_info_data_frame], ignore_index=True))
 
 
 def defect_row_values(

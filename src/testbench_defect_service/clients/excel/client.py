@@ -500,7 +500,7 @@ class ExcelDefectClient(AbstractDefectClient):
         values = defect_row_values(defect, target.config, defect_id, protocol)
         # The id is what located the row; rewriting it would only reformat the cell.
         values.pop("id", None)
-        row_position = int(df.index.get_loc(row_idx[0]))
+        row_position = int(cast(int, df.index.get_loc(row_idx[0])))
 
         try:
             write_defect_row(sync_context, target.path, target.config, row_position, values)
@@ -592,7 +592,7 @@ class ExcelDefectClient(AbstractDefectClient):
             )
             return protocol
 
-        row_position = int(df.index.get_loc(row_idx[0]))
+        row_position = int(cast(int, df.index.get_loc(row_idx[0])))
 
         try:
             delete_defect_row(target.path, target.config, row_position)
