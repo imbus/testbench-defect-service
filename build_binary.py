@@ -103,7 +103,7 @@ def _install_package_editable() -> None:
             "install",
             "--quiet",
             "-e",
-            ".[jira]",
+            ".[jira,excel]",
         ],
         cwd=REPO_ROOT,
     )
