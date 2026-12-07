@@ -12,8 +12,15 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Changed
 
+- `migrate` is now a command group so it can carry subcommands. Its existing
+  form is unchanged — `migrate --from legacy.conf --path config.toml` still
+  converts a legacy configuration exactly as before.
+- `start` no longer prints Sanic's startup box. The banner is followed by log lines naming
+  the reader, where it reads from (with `[read-only]` or `[read-only (.xls)]` for an Excel
+  source), the file it is configured in, and the Python version and platform.
 - Excel client: a write now touches only the row it is about. Creating a defect appends a
-  row, updating one writes that row's mapped cells, deleting one removes the whole row.
+  row, updating one writes that row's mapped cells, deleting one clears or removes the
+  whole row (see `delete_mode` below).
   Before, every mapped column of every row was rewritten as text, which turned the dates
   and numbers of an entire workbook into strings on the first defect created.
 - Excel client: the changed file is written next to the original and then put in its place
@@ -103,6 +110,17 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Added
 
+- **`migrate workbook`** — a new subcommand that converts legacy `.xls` defect
+  workbooks into `.xlsx`. The Excel client reads `.xls` but refuses to write to
+  it, so a defect can only be created or updated once the workbook has been
+  converted. Pass a single file or a folder, which is searched recursively; each
+  workbook is written as an `.xlsx` beside the original, leaving the `.xls`
+  untouched. A workbook whose `.xlsx` already exists is skipped rather than
+  overwritten, so re-running over a folder is safe, and one workbook Excel
+  cannot open no longer stops the rest of the batch. The conversion drives an
+  installed Microsoft Excel through COM automation so that formatting, column
+  widths and formulas survive, and therefore requires Windows with Excel and the
+  new optional extra: `pip install "testbench-defect-service[convert]"`.
 - Excel client: the legacy keys `presync.<type>.command` / `postsync.<type>.command` and
   `status.controlfield.name` are read, from a `.properties` file and by `migrate`.
 - Excel client: creating a defect fails with an error when the next number no longer fits
@@ -215,17 +233,6 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   validated against the client models, the authentication settings and service
   credentials the legacy formats never carried are asked for interactively, and an
   existing configuration file is backed up before being replaced.
- - **`migrate workbook`** — a new subcommand that converts legacy `.xls` defect
-  workbooks into `.xlsx`. The Excel client reads `.xls` but refuses to write to
-  it, so a defect can only be created or updated once the workbook has been
-  converted. Pass a single file or a folder, which is searched recursively; each
-  workbook is written as an `.xlsx` beside the original, leaving the `.xls`
-  untouched. A workbook whose `.xlsx` already exists is skipped rather than
-  overwritten, so re-running over a folder is safe, and one workbook Excel
-  cannot open no longer stops the rest of the batch. The conversion drives an
-  installed Microsoft Excel through COM automation so that formatting, column
-  widths and formulas survive, and therefore requires Windows with Excel and the
-  new optional extra: `pip install "testbench-defect-service[convert]"`.
 
 ### Fixed
 

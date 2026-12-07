@@ -143,6 +143,15 @@ salt = "your_generated_salt"
 
 All API endpoints (except Swagger UI) require **HTTP Basic Authentication**.
 
+:::warning[Basic Authentication needs TLS]
+Basic Authentication sends the user name and password with every request, only
+Base64-encoded. Over plain HTTP anyone on the network path can read them. Serve the API over
+HTTPS — with [`ssl_cert` and `ssl_key`](#https--tls) or behind a
+[reverse proxy](#reverse-proxy) that terminates TLS — whenever TestBench reaches the service
+over a network. Plain HTTP is only acceptable when the service listens on `127.0.0.1` and
+TestBench runs on the same machine.
+:::
+
 #### Setting credentials
 
 Generate and store a password hash and salt in your config:
