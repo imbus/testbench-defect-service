@@ -22,7 +22,9 @@ from testbench_defect_service.models.defects import (
     Defect,
     DefectFieldSyncOption,
     Login,
+    Protocol,
     ProtocolCode,
+    ProtocolledDefectSet,
     SyncContext,
     UserDefinedFieldProperties,
     ValueType,
@@ -1215,7 +1217,7 @@ class TestSyncHookCommands:
         run.assert_called_once()
         assert run.call_args.args[0] == [str(project_script), "demo", "manual"]
 
-    def test_no_configured_command_is_acknowledged_without_running_anything(
+    def test_no_configured_command_runs_nothing_and_reports_nothing(
         self,
         config: ExcelDefectClientConfig,
         sync_context: SyncContext,
@@ -1226,7 +1228,9 @@ class TestSyncHookCommands:
             protocol = client.before_sync("demo", "manual", sync_context)
 
         run.assert_not_called()
-        assert protocol.successes
+        # TestBench lists every protocol key as a defect: an acknowledgement keyed by the
+        # project showed up as a defect named like it.
+        assert protocol == Protocol()
 
 
 @pytest.fixture
@@ -1551,7 +1555,7 @@ class TestLegacyHookCommandLine:
             protocol = client.before_sync("demo", "manual", sync_context)
 
         get.assert_not_called()
-        assert protocol.successes
+        assert protocol == Protocol()
 
 
 @pytest.mark.unit
@@ -1764,8 +1768,8 @@ class TestUserDefinedFieldUpdate:
     ) -> str:
         protocol = ExcelDefectClient(config).update_defect("demo", "D-0001", defect, sync_context)
         assert protocol.successes
-        lines = (config.excel_file_path / "demo" / "defects.csv").read_text("utf-8")
-        return lines.splitlines()[1].rsplit(",", 1)[1]
+        path: Path = config.excel_file_path / "demo" / "defects.csv"
+        return path.read_text("utf-8").splitlines()[1].rsplit(",", 1)[1]
 
     def test_a_value_without_content_keeps_the_cell(
         self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
@@ -1934,3 +1938,235 @@ class TestXlsDecisionInAProjectFile:
         client = ExcelDefectClient(readonly_config)
 
         assert client._get_effective_config("demo").readonly is False
+
+
+_HEADER = "id,title,references,reporter,lastEdited,description,status,priority,classification\n"
+
+
+def _codes(entries: dict | None, key: str) -> list[ProtocolCode | None]:
+    return [entry.code for entry in (entries or {}).get(key, [])]
+
+
+@pytest.mark.unit
+class TestRowsTheLegacyConnectorRejected:
+    """A row the Java connector refused to import is dropped with `IMPORT_ERROR` and the
+    others are imported, instead of handing TestBench values it cannot use."""
+
+    def _read(
+        self, config: ExcelDefectClientConfig, sync_context: SyncContext, *rows: str
+    ) -> ProtocolledDefectSet:
+        (config.excel_file_path / "demo" / "defects.csv").write_text(
+            _HEADER + "".join(f"{row}\n" for row in rows), encoding="utf-8"
+        )
+        return ExcelDefectClient(config).get_defects("demo", sync_context)
+
+    @pytest.mark.parametrize(
+        "bad_id",
+        [
+            pytest.param("X-0002", id="other prefix"),
+            pytest.param("D-12", id="too few digits"),
+            pytest.param("D-00002", id="too many digits"),
+            pytest.param("D-00a2", id="not a number"),
+        ],
+    )
+    def test_an_id_not_in_the_configured_format_is_dropped(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, bad_id: str
+    ):
+        result = self._read(
+            syncable_config,
+            sync_context,
+            "D-0001,Good,,Alice,2024-01-01,Example,Open,High,Bug",
+            f"{bad_id},Bad,,Alice,2024-01-01,Example,Open,High,Bug",
+        )
+
+        assert [d.id.root for d in result.value] == ["D-0001"]
+        assert _codes(result.protocol.errors, bad_id) == [ProtocolCode.IMPORT_ERROR]
+
+    def test_spaces_between_prefix_and_number_are_allowed(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        result = self._read(
+            syncable_config, sync_context, "D- 0001,Spaced,,Alice,2024-01-01,Example,Open,High,Bug"
+        )
+
+        assert [d.id.root for d in result.value] == ["D- 0001"]
+        assert not result.protocol.errors
+
+    @pytest.mark.parametrize(
+        "status", [pytest.param("Rejected", id="unknown"), pytest.param("", id="empty")]
+    )
+    def test_a_value_outside_its_control_field_is_dropped(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, status: str
+    ):
+        result = self._read(
+            syncable_config,
+            sync_context,
+            f"D-0001,Bad,,Alice,2024-01-01,Example,{status},High,Bug",
+            "D-0002,Good,,Alice,2024-01-01,Example,Closed,Low,Feature",
+        )
+
+        assert [d.id.root for d in result.value] == ["D-0002"]
+        assert _codes(result.protocol.errors, "D-0001") == [ProtocolCode.IMPORT_ERROR]
+        message = result.protocol.errors["D-0001"][0].message  # type: ignore[index]
+        assert message is not None
+        assert "status" in message
+
+    def test_a_number_below_the_starting_value_is_imported_with_a_warning(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        syncable_config.defect_id_starting_value = "100"
+
+        result = self._read(
+            syncable_config, sync_context, "D-0001,Low,,Alice,2024-01-01,Example,Open,High,Bug"
+        )
+
+        assert [d.id.root for d in result.value] == ["D-0001"]
+        assert _codes(result.protocol.warnings, "D-0001") == [ProtocolCode.IMPORT_WARNING]
+
+    @pytest.mark.parametrize(
+        "edited", [pytest.param("", id="empty"), pytest.param("yesterday", id="no date")]
+    )
+    def test_a_row_without_a_usable_last_edited_date_is_dropped(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, edited: str
+    ):
+        """Standing in the current time made the row win over every TestBench change."""
+        result = self._read(
+            syncable_config,
+            sync_context,
+            f"D-0001,Bad,,Alice,{edited},Example,Open,High,Bug",
+            "D-0002,Good,,Alice,2024-01-01,Example,Open,High,Bug",
+        )
+
+        assert [d.id.root for d in result.value] == ["D-0002"]
+        assert _codes(result.protocol.errors, "D-0001") == [ProtocolCode.IMPORT_ERROR]
+
+    def test_no_last_edited_column_is_not_a_problem(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        syncable_config.lastedit_column_no = 0
+
+        result = self._read(
+            syncable_config, sync_context, "D-0001,Demo,,Alice,,Example,Open,High,Bug"
+        )
+
+        assert [d.id.root for d in result.value] == ["D-0001"]
+        assert result.protocol == Protocol()
+
+
+@pytest.mark.unit
+class TestReadProtocol:
+    """TestBench lists every protocol key as a defect: a success keyed by the project showed
+    up as a defect named like it."""
+
+    def test_a_clean_read_reports_nothing(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        result = ExcelDefectClient(syncable_config).get_defects("demo", sync_context)
+
+        assert len(result.value) == 1
+        assert result.protocol == Protocol()
+
+    def test_a_file_without_defects_is_not_an_error(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        (syncable_config.excel_file_path / "demo" / "defects.csv").write_text(
+            _HEADER, encoding="utf-8"
+        )
+
+        result = ExcelDefectClient(syncable_config).get_defects("demo", sync_context)
+
+        assert result.value == []
+        assert result.protocol == Protocol()
+
+
+@pytest.mark.unit
+class TestUserDefinedFieldsTestBenchSends:
+    @pytest.fixture
+    def udf_config(self, syncable_config: ExcelDefectClientConfig) -> ExcelDefectClientConfig:
+        (syncable_config.excel_file_path / "demo" / "defects.csv").write_text(
+            "id,title,references,reporter,lastEdited,description,status,priority,classification,"
+            "note\n"
+            "D-0001,One,,Alice,2024-01-01,Example,Open,High,Bug,keep me\n",
+            encoding="utf-8",
+        )
+        syncable_config.udfs = [
+            UserDefiendAttributes(name="note", column=10, type=ValueType.STRING, required=True)
+        ]
+        return syncable_config
+
+    def _file(self, config: ExcelDefectClientConfig) -> str:
+        path: Path = config.excel_file_path / "demo" / "defects.csv"
+        return path.read_text("utf-8")
+
+    @pytest.mark.parametrize("value", [None, "", "  "])
+    def test_a_required_attribute_without_a_value_stops_a_create(
+        self,
+        udf_config: ExcelDefectClientConfig,
+        sync_context: SyncContext,
+        defect: Defect,
+        value: str | None,
+    ):
+        before = self._file(udf_config)
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="note", value=value)]
+
+        result = ExcelDefectClient(udf_config).create_defect("demo", defect, sync_context)
+
+        assert result.value is None
+        assert _codes(result.protocol.errors, "D-0002") == [ProtocolCode.INVALID_ATTRIBUTES]
+        assert self._file(udf_config) == before
+
+    def test_a_must_field_from_testbench_is_required_too(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        udf_config.udfs[0].required = False
+        defect.userDefinedFields = [
+            UserDefinedFieldProperties(name="note", value="", mustField=True)
+        ]
+
+        result = ExcelDefectClient(udf_config).create_defect("demo", defect, sync_context)
+
+        assert result.value is None
+
+    def test_a_required_attribute_emptied_on_update_stops_the_update(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        before = self._file(udf_config)
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="note", value="")]
+
+        protocol = ExcelDefectClient(udf_config).update_defect(
+            "demo", "D-0001", defect, sync_context
+        )
+
+        assert _codes(protocol.errors, "D-0001") == [ProtocolCode.INVALID_ATTRIBUTES]
+        assert not protocol.successes
+        assert self._file(udf_config) == before
+
+    def test_an_update_without_a_value_keeps_the_filled_cell(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="note", value=None)]
+
+        protocol = ExcelDefectClient(udf_config).update_defect(
+            "demo", "D-0001", defect, sync_context
+        )
+
+        assert protocol.successes
+        assert not protocol.errors
+        assert self._file(udf_config).splitlines()[1].endswith(",keep me")
+
+    def test_an_unknown_attribute_is_reported_and_the_defect_written(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [
+            UserDefinedFieldProperties(name="note", value="filled"),
+            UserDefinedFieldProperties(name="severity", value="major"),
+        ]
+
+        result = ExcelDefectClient(udf_config).create_defect("demo", defect, sync_context)
+
+        assert result.value == "D-0002"
+        assert _codes(result.protocol.warnings, "D-0002") == [ProtocolCode.INVALID_ATTRIBUTES]
+        written = self._file(udf_config)
+        assert "major" not in written
+        assert "severity" not in written
+        assert written.splitlines()[2].endswith(",filled")

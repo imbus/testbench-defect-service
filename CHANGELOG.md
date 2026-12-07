@@ -70,6 +70,20 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   workbook fails. The command ends with a list of what is still to do by hand.
 - Excel client: a `<Project>.properties` file may spell `readonly` as `readOnly`, as the
   legacy connector did. Before, that spelling was ignored for a project.
+- **Breaking:** the Excel client skips a row with an `IMPORT_ERROR`, as the legacy connector
+  did, when its ID is not `id_prefix` followed by exactly `defect_id_digit_numbers` digits,
+  when a control field holds a value outside its `values` or nothing, or when the
+  last-edited cell is empty or holds no date. Before, such rows reached TestBench, an
+  unusable last-edited date replaced by the current time so the row won over every change
+  made in TestBench. An ID numbered below `defect_id_starting_value` is imported with a
+  warning.
+- **Breaking:** a create or update that leaves a required text attribute empty — `required`
+  in the configuration, or a must field in TestBench — is refused with `INVALID_ATTRIBUTES`.
+  An attribute that is not configured is reported with a warning; the rest of the defect is
+  still written.
+- A read and a sync hook without a command no longer put a success entry keyed by the
+  project into the protocol, and a file without defects is no longer an error. TestBench
+  lists every protocol key as a defect, so the project showed up as one.
 
 ### Added
 

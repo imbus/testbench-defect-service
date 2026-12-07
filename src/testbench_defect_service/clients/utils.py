@@ -279,12 +279,9 @@ def _run_sync_hook(  # noqa: PLR0911
     command_str = getattr(hook_commands, sync_type, None) if hook_commands else None
 
     if not command_str or not command_str.strip():
+        # Nothing ran, so there is nothing to report: TestBench lists every protocol key as a
+        # defect, and a success keyed by the project showed up as a defect named like it.
         logger.debug("No %s command configured for project '%s'", hook_type, project)
-        protocol.add_success(
-            key=str(project),
-            protocol_code=ProtocolCode.PUBLISH_SUCCESS,
-            message=f"{label} hook acknowledged; no command configured.",
-        )
         return protocol
 
     try:

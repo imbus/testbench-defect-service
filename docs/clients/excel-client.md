@@ -248,7 +248,7 @@ values        = ["bug", "change_request"]
 TestBench tells the service at sync time which attribute it uses for status, priority and classification. Each of those attribute names must match a control field `name`. The one exception: `class` and `classification` address the same control field, whichever of the two names it was configured with — the legacy connector's sample configuration says `class`, so a TestBench project set up against it keeps working unchanged.
 
 - **No matching control field** — the import is rejected with `sync attribute '<name>' for '<field>' is not configured in the Excel control fields`.
-- **Value outside `values`** — create and update are rejected with the list of allowed values. A control field with an empty `values` list accepts any value.
+- **Value outside `values`** — create and update are rejected with the list of allowed values. A row in the file with such a value, or with the cell empty, is skipped with an `IMPORT_ERROR` that names the field and its values; the rest of the file still synchronizes. A control field with an empty `values` list accepts any value.
 
 ### Transitions
 
@@ -316,11 +316,13 @@ falseValue = "no"
 | `name`                       | String                        | Field name as it appears in TestBench. Also usable in`attributes`.                                      |
 | `column`                     | Integer                       | 1-based column number of the field.                                                                       |
 | `type`                       | `"STRING"` \| `"BOOLEAN"` | Data type of the field.                                                                                   |
-| `required`                   | Boolean                       | Whether the field is mandatory.                                                                           |
+| `required`                   | Boolean                       | Whether the field is mandatory. See below.                                                                |
 | `value`                      | String                        | Fallback value used when the column is not present in the file.                                           |
 | `trueValue` / `falseValue` | String                        | Cell values representing`true` / `false` for `BOOLEAN` fields. Default to `"true"` / `"false"`. |
 
 `BOOLEAN` values are translated in both directions: cells matching `trueValue` are read as `true`, cells matching `falseValue` as `false`, and writes convert `true` / `false` back to `trueValue` / `falseValue`. An empty cell is unset. A cell that holds anything else is never taken for `false`: the attribute is left out of that defect, a warning names the value, and the cell stays as it is in the file. A cell matches a label regardless of case and surrounding spaces (`" Yes"` matches `yes`), and a real Excel `TRUE` / `FALSE` cell is read as `true` / `false` whatever the labels are.
+
+A `STRING` attribute that is `required`, or that TestBench marks as a must field, must end up with a value. A create that sends it empty or without a value, or an update that empties it, is refused with an `INVALID_ATTRIBUTES` error and nothing is written. An update that sends no value keeps the cell, so a filled cell is enough there. An attribute TestBench sends that is not configured here has no column: the rest of the defect is written, and an `INVALID_ATTRIBUTES` warning names the attribute.
 
 When TestBench sends an attribute without a value, the cell is left as it is; an empty value clears the cell. In an `.xlsx` file, a value that is a plain number is written as a number when the cell — or, for a new row, the cell above it — already holds a number, so sums and filters in Excel keep working. Everywhere else values are written as text.
 
@@ -348,7 +350,7 @@ Parsing behavior:
 - A real date cell in an Excel file is read with its full time of day, whatever format the column is displayed in. `simple_date_format = "dd.MM.yyyy"` therefore does not cut the time off.
 - For text — delimited files, or Excel cells formatted as text — the configured format is tried first.
 - If a text value does not match, the client falls back to automatic date detection and reports a single warning per sync.
-- If a value cannot be parsed at all — or the cell is empty — the current timestamp is used and a warning is added for that defect.
+- If a value cannot be parsed at all, or the cell is empty, the row is skipped with an `IMPORT_ERROR`, as the legacy connector did. Standing in the current time would make the defect look freshly changed on every sync, so it would win over every change made in TestBench.
 - Values without a timezone are the **local time of the machine running the service**, as they were for the legacy connector. A value that carries its own UTC offset keeps it.
 
 Writing the last-edited value:
@@ -356,7 +358,7 @@ Writing the last-edited value:
 - In an `.xlsx` file it is written as a date cell holding the local date and time, displayed in `simple_date_format` (or `yyyy-mm-dd hh:mm:ss` when none is configured).
 - In a delimited file it is written as text in `simple_date_format`, in local time. A date-only format can only store the day there; include `HH:mm:ss` if changes within a day matter. Without a configured format an ISO timestamp with its UTC offset is written.
 
-Setting `lastedit_column_no = 0` disables change timestamps for the whole client, and TestBench then treats every defect as potentially changed.
+Setting `lastedit_column_no = 0` disables change timestamps for the whole client, and TestBench then treats every defect as potentially changed. Rows are then not checked for a date.
 
 ---
 
@@ -375,6 +377,8 @@ With the settings above, the first defect becomes `BUG0001`, the next `BUG0002`.
 When the next number no longer fits into `defect_id_digit_numbers`, creating a defect fails with an error instead of handing out a longer ID. Raise the digit count to continue.
 
 `defect_id_starting_value` decides where numbering begins while no ID in the file matches `id_prefix` — set it to `"500"` and the first defect becomes `BUG0500`. It is consulted for that first ID only: as soon as the file carries matching IDs, the next one continues from the highest of them, so raising the value later never renumbers a project that is already in use. A value that is not a number is ignored with a warning and numbering starts at 1.
+
+On import an ID must be `id_prefix` followed by exactly `defect_id_digit_numbers` digits, with optional spaces in between — the check the legacy connector made. With the settings above `BUG0007` and `BUG 0007` are imported; `BUG7`, `BUG00007` and `ISSUE0007` are skipped with an `IMPORT_ERROR`. A digit count of `0` accepts a number of any length. An ID numbered below `defect_id_starting_value` is imported with an `IMPORT_WARNING`.
 
 :::warning
 Defect IDs must be unique and non-empty. A row with an empty ID, and every row sharing an ID with another row, is reported as an import error and skipped — the rest of the file still synchronizes. An update or delete aimed at an ID that several rows use is refused rather than applied to one of them, because the others would stay behind as stale copies of the same defect. Do not renumber existing IDs — TestBench uses the ID to track defect identity across syncs.
