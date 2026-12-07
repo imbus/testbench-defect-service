@@ -85,6 +85,20 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Fixed
 
+- `.properties` files are read the way `java.util.Properties` read them, by `migrate` and by
+  the service alike. `migrate` had its own parser: it ignored `\` escapes, so
+  `C:\\scripts\\export.bat` migrated as written while the service read
+  `C:\scripts\export.bat`. It also read UTF-8 and stopped with a traceback on an
+  ISO-8859-1 umlaut. The service read in the system's encoding. Both now read ISO-8859-1,
+  as Java did, unless the file is valid UTF-8.
+- Excel client: `controlFields` and `<field>.value` are split at `separator`, as the
+  legacy connector split them. With `separator=;` there were silently no control fields.
+- Excel client: a control field listed in `controlFields` without `<field>.columnNo` is an
+  error that names it, at startup and in `migrate`. It used to disappear without a word.
+- Excel client: legacy transitions between states with a `-` in their name
+  (`In-Progress-Done`) are read correctly. A value that fits no pair of states, or more
+  than one, is an error instead of being skipped or split at the first `-`.
+
 - Excel client: in a `.csv`, `.tsv` or `.txt` file, a blank line no longer makes an update
   or delete hit the wrong defect. With data from line 3 and line 2 blank, deleting the
   first defect deleted the second one. Blank lines now count as lines everywhere, as they

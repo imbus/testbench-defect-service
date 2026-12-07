@@ -1090,11 +1090,17 @@ class TestProjectPropertiesFileOverride:
         excel_project_path: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Bytes that decode under no common encoding must be reported, not swallowed."""
-        (excel_project_path / "demo" / "demo.properties").write_bytes(b"\x81\x81\x81")
+        """A file the service may not read must be reported, not swallowed."""
+        (excel_project_path / "demo" / "demo.properties").write_text("defect.id.prefix=X-\n")
         client = ExcelDefectClient(config)
 
-        with caplog.at_level("WARNING", logger="testbench_defect_service"):
+        with (
+            patch(
+                "testbench_defect_service.clients.utils.read_properties",
+                side_effect=PermissionError("access denied"),
+            ),
+            caplog.at_level("WARNING", logger="testbench_defect_service"),
+        ):
             effective = client._get_effective_config("demo")
 
         assert effective.id_prefix == "D-"

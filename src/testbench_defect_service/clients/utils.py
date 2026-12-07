@@ -20,11 +20,6 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
-try:  # noqa: SIM105
-    import javaproperties
-except ImportError:
-    pass
-
 from testbench_defect_service.clients.abstract_client import AbstractDefectClient
 from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.log import logger
@@ -34,6 +29,7 @@ from testbench_defect_service.utils.import_utils import (
     import_class_from_file_path,
     import_class_from_module_str,
 )
+from testbench_defect_service.utils.properties import read_properties
 
 
 def load_toml_config_from_path(config_path: Path) -> dict[str, Any]:
@@ -70,8 +66,7 @@ def load_properties_config_from_path(config_path: Path) -> dict[str, str]:
         ImportError: If the file can't be read or parsing fails.
     """
     try:
-        with config_path.open("r") as config_file:
-            return javaproperties.load(config_file)
+        return read_properties(config_path)
     except Exception as e:
         raise ImportError(f"Importing client config from '{config_path}' failed.") from e
 
