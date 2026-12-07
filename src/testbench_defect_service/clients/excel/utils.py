@@ -1,9 +1,8 @@
-import csv
 import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 import openpyxl
 import pandas as pd
@@ -12,7 +11,7 @@ import xlrd
 from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
     Transition,
-    UserDefiendAttributes,
+    UserDefinedAttributeConfig,
     control_field_names_match,
 )
 from testbench_defect_service.clients.excel.date_format import parse_date_pattern
@@ -41,15 +40,6 @@ def describe_write_error(exc: OSError | ValueError, file_path: Path) -> str:
             "synchronization again."
         )
     return str(exc)
-
-
-def read_header_columns_from_file_path(
-    file_path: Path,
-    config: ExcelDefectClientConfig,
-    protocol: Protocol | None = None,
-) -> dict[int, str]:
-    header_values = _load_header_values(file_path, config, protocol)
-    return dict(enumerate(header_values, start=1))
 
 
 def get_column_mapping_for_config(
@@ -149,96 +139,6 @@ def _register_column(
         column_mapping[column_idx].append(field_name)
 
 
-def map_and_rename_columns(
-    sync_context: SyncContext,
-    config: ExcelDefectClientConfig,
-    header: dict[int, str],
-    df: pd.DataFrame,
-) -> pd.DataFrame:
-    column_mapping = get_column_mapping_for_config(config, sync_context)
-    if column_mapping is not None:
-        rename_map = {
-            logical_names[0]: header[idx + 1]
-            for idx, logical_names in column_mapping.items()
-            if logical_names and idx + 1 in header
-        }
-        df = df.rename(columns=rename_map)
-    return df
-
-
-def _load_header_values(
-    file_path: Path,
-    config: ExcelDefectClientConfig,
-    protocol: Protocol | None = None,
-) -> list[str]:
-    suffix = file_path.suffix.lower()
-
-    if suffix == ".xlsx":
-        return _load_xlsx_header_values(file_path, config, protocol)
-
-    if suffix == ".xls":
-        return _load_xls_header_values(file_path, config, protocol)
-
-    if suffix in (".csv", ".tsv", ".txt"):
-        return _load_delimited_header_values(file_path, config)
-
-    raise ValueError(f"Unsupported file format: {file_path.suffix}")
-
-
-def _load_xlsx_header_values(
-    file_path: Path,
-    config: ExcelDefectClientConfig,
-    protocol: Protocol | None = None,
-) -> list[str]:
-    header_row_idx = max(config.defects_data_header_line - 1, 0)
-    sheet_name = resolve_visible_sheet_name(file_path, config, protocol)
-    try:
-        workbook = openpyxl.load_workbook(
-            file_path,
-            read_only=True,
-            data_only=True,
-            keep_links=False,
-        )
-    except KeyError as e:
-        raise ValueError(
-            f"File '{file_path}' does not appear to be a valid xlsx file (it may be corrupted or in"
-            "a different format): {e}"
-        ) from e
-    try:
-        worksheet = workbook[sheet_name]
-        header_row = next(
-            worksheet.iter_rows(
-                min_row=header_row_idx + 1,
-                max_row=header_row_idx + 1,
-                values_only=True,
-            ),
-            None,
-        )
-    finally:
-        workbook.close()
-
-    if header_row is None:
-        _raise_missing_header_row(file_path, config.defects_data_header_line)
-    return _normalize_header_values(header_row)
-
-
-def _load_xls_header_values(
-    file_path: Path,
-    config: ExcelDefectClientConfig,
-    protocol: Protocol | None = None,
-) -> list[str]:
-    header_row_idx = max(config.defects_data_header_line - 1, 0)
-    sheet_name = resolve_visible_sheet_name(file_path, config, protocol)
-    workbook = xlrd.open_workbook(str(file_path), on_demand=True)
-    try:
-        worksheet = workbook.sheet_by_name(sheet_name)
-        if header_row_idx >= worksheet.nrows:
-            _raise_missing_header_row(file_path, config.defects_data_header_line)
-        return _normalize_header_values(list(worksheet.row_values(header_row_idx)))
-    finally:
-        workbook.release_resources()
-
-
 def resolve_delimited_separator(file_path: Path, config: ExcelDefectClientConfig) -> str:
     if file_path.suffix.lower() == ".tsv":
         return "\t"
@@ -246,47 +146,6 @@ def resolve_delimited_separator(file_path: Path, config: ExcelDefectClientConfig
     if len(separator) != 1:
         raise ValueError(f"Unsupported separator '{separator}' for '{file_path.name}'.")
     return separator
-
-
-def _load_delimited_header_values(
-    file_path: Path,
-    config: ExcelDefectClientConfig,
-) -> list[str]:
-    separator = resolve_delimited_separator(file_path, config)
-
-    last_error: UnicodeDecodeError | None = None
-    for encoding in ("utf-8-sig", "windows-1252"):
-        try:
-            return _read_delimited_header_values(
-                file_path,
-                separator,
-                encoding,
-                config.defects_data_header_line,
-            )
-        except UnicodeDecodeError as exc:
-            last_error = exc
-
-    if last_error is not None:
-        raise last_error
-
-    _raise_missing_header_row(file_path, config.defects_data_header_line)
-    return []  # type: ignore[unreachable]
-
-
-def _read_delimited_header_values(
-    file_path: Path,
-    separator: str,
-    encoding: str,
-    header_line: int,
-) -> list[str]:
-    header_row_idx = max(header_line - 1, 0)
-    with file_path.open("r", encoding=encoding, newline="") as handle:
-        reader = csv.reader(handle, delimiter=separator)
-        for row_index, row in enumerate(reader):
-            if row_index == header_row_idx:
-                return _normalize_header_values(row)
-    _raise_missing_header_row(file_path, header_line)
-    return []  # type: ignore[unreachable]
 
 
 def resolve_visible_sheet_name(
@@ -303,17 +162,6 @@ def resolve_visible_sheet_name(
         file_path.name,
         protocol,
     )
-
-
-def _raise_missing_header_row(file_path: Path, header_line: int) -> NoReturn:
-    raise ValueError(f"Header row {header_line} not found in '{file_path.name}'.")
-
-
-def _normalize_header_values(values: list[Any] | tuple[Any, ...]) -> list[str]:
-    header_values = [coerce_cell_to_string(value) for value in values]
-    while header_values and header_values[-1] == "":
-        header_values.pop()
-    return header_values
 
 
 def coerce_cell_to_string(value: Any, date_format: str | None = None) -> str:
@@ -443,17 +291,35 @@ def next_defect_id(df: pd.DataFrame, config: ExcelDefectClientConfig) -> str:
     return prefix + str(next_number).rjust(digits, "0")
 
 
-def add_defect_to_dataframe(
-    defect: Defect,
-    config: ExcelDefectClientConfig,
-    df: pd.DataFrame,
-    protocol: Protocol,
-) -> pd.DataFrame:
-    defect_id = next_defect_id(df, config)
+#: Rows a worksheet can hold. `.xls` is only read, so only `.xlsx` is ever written past.
+_SHEET_ROW_LIMITS = {".xlsx": 1_048_576, ".xls": 65_536}
+#: How close to the limit a new defect starts a warning - the margin the legacy connector
+#: used for `.xls` (65 500 of 65 536).
+_ROW_LIMIT_MARGIN = 36
 
-    defect_info_data_frame = create_defect_data_frame(defect, config, defect_id, protocol)
 
-    return pd.concat([df, defect_info_data_frame], ignore_index=True)
+def row_limit_problem(file_type: str | None, file_row: int) -> tuple[str | None, str | None]:
+    """`(error, warning)` for a new defect in line *file_row* of a workbook of *file_type*.
+
+    Past the last row of the sheet the write would produce a workbook Excel cannot open;
+    close to it a warning gives time to start a new file. Delimited files have no limit.
+    """
+    limit = _SHEET_ROW_LIMITS.get((file_type or "").lower())
+    if limit is None:
+        return None, None
+    if file_row > limit:
+        return (
+            f"The worksheet is full: a {file_type} sheet holds at most {limit} rows. Move "
+            "older defects to another file to create new ones.",
+            None,
+        )
+    if file_row > limit - _ROW_LIMIT_MARGIN:
+        return (
+            None,
+            f"The worksheet is nearly full: line {file_row} of at most {limit}. Move older "
+            "defects to another file soon.",
+        )
+    return None, None
 
 
 def defect_row_values(
@@ -695,7 +561,7 @@ def add_general_warning_once(
     protocol.add_general_warning(message, protocol_code=protocol_code)
 
 
-def boolean_udf_labels(udf: UserDefiendAttributes) -> tuple[str, str]:
+def boolean_udf_labels(udf: UserDefinedAttributeConfig) -> tuple[str, str]:
     """The cell contents standing for true and false, `true`/`false` unless configured."""
     return udf.trueValue or "true", udf.falseValue or "false"
 
@@ -873,7 +739,7 @@ def validate_control_fields(
     return True
 
 
-def _check_transitions_for_field(  # noqa
+def _check_transitions_for_field(  # noqa: PLR0913
     transitions: list[Transition],
     df: pd.DataFrame,
     defect: Defect,

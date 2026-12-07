@@ -12,6 +12,12 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Changed
 
+- Excel client: project folders the service may not read - or, unless the project is
+  read-only, write to - are no longer offered as projects, as with the legacy connector. A
+  folder left out is named in the log.
+- Excel client, for code using the configuration models: `UserDefiendAttributes` is
+  renamed to `UserDefinedAttributeConfig`. The global configuration and `ProjectConfig`
+  take aliases and descriptions from one table, so every legacy spelling works in both.
 - `migrate` is now a command group so it can carry subcommands. Its existing
   form is unchanged — `migrate --from legacy.conf --path config.toml` still
   converts a legacy configuration exactly as before.
@@ -110,6 +116,12 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Added
 
+- Excel client: `system_version` (legacy `systemVersion`, now carried over by `migrate`).
+  When set, TestBench describes the system as `<system_name> - <system_version>`, as with
+  the legacy connector.
+- Excel client: creating a defect past the last row of an `.xlsx` worksheet (1 048 576)
+  fails with an error instead of writing a workbook Excel cannot open, and the last 36 rows
+  add a warning - the margin the legacy connector used for `.xls`.
 - **`migrate workbook`** — a new subcommand that converts legacy `.xls` defect
   workbooks into `.xlsx`. The Excel client reads `.xls` but refuses to write to
   it, so a defect can only be created or updated once the workbook has been

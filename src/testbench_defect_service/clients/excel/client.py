@@ -1,9 +1,11 @@
+import os
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 import pandas as pd
 from pydantic import ValidationError
@@ -41,6 +43,7 @@ from testbench_defect_service.clients.excel.utils import (
     next_defect_id,
     optional_row_value,
     parse_boolean_udf_value,
+    row_limit_problem,
     row_value,
     split_references,
     to_python_datetime_format,
@@ -80,6 +83,10 @@ class DataFrameBufferEntry:
     size_bytes: int
 
 
+#: What a locked write operation answers: a protocol, or a protocolled new ID.
+_Result = TypeVar("_Result")
+
+
 @dataclass(frozen=True)
 class DefectFileTarget:
     """The file one mutation operates on, together with the config that addresses it."""
@@ -114,7 +121,12 @@ class ExcelDefectClient(AbstractDefectClient):
     def get_settings(self) -> Settings:
         return Settings(
             name=self.config.system_name,
-            description="Excel Defect Manager",
+            # The legacy connector described itself as "<systemName> - <systemVersion>".
+            description=(
+                f"{self.config.system_name} - {self.config.system_version}"
+                if self.config.system_version
+                else "Excel Defect Manager"
+            ),
             readonly=self.config.readonly,
         )
 
@@ -125,13 +137,17 @@ class ExcelDefectClient(AbstractDefectClient):
                 self.config.excel_file_path,
             )
             return []
-        projects = sorted(p.name for p in self.config.excel_file_path.iterdir() if p.is_dir())
+        projects = sorted(
+            p.name
+            for p in self.config.excel_file_path.iterdir()
+            if p.is_dir() and self._can_serve_project_folder(p)
+        )
         logger.debug("Found %d project(s) under '%s'", len(projects), self.config.excel_file_path)
         return projects
 
     def get_control_fields(self, project: str | None) -> dict[str, list[str]]:
         control_fields = {}
-        for field in self._get_config_value("control_fields", project) or []:
+        for field in self._get_effective_config(project).control_fields or []:
             control_fields[field.name] = field.values
         logger.debug("Returning %d control field(s) for project '%s'", len(control_fields), project)
         return control_fields
@@ -302,7 +318,7 @@ class ExcelDefectClient(AbstractDefectClient):
                 f"Project '{project}' does not exist below '{self.config.excel_file_path}'."
             )
 
-        expected_file_suffix = str(self._get_config_value("file_type", project) or "").lower()
+        expected_file_suffix = str(self._get_effective_config(project).file_type or "").lower()
         if not expected_file_suffix:
             raise FileNotFoundError(f"No file_type configured for project '{project}'.")
 
@@ -345,31 +361,30 @@ class ExcelDefectClient(AbstractDefectClient):
     ) -> ProtocolledString:
 
         protocol = Protocol()
-        if self._get_config_value("readonly", project):
-            protocol.add_error(
-                project,
-                "Excel client is configured as read-only.",
-                protocol_code=ProtocolCode.INSERT_ACCESS_ERROR,
-            )
+
+        def failed() -> ProtocolledString:
             return ProtocolledString(value=None, protocol=protocol)
 
         effective_config = self._get_effective_config(project)
-        if not validate_control_fields(defect, effective_config, sync_context, protocol):
-            return ProtocolledString(value=None, protocol=protocol)
+        if self._refuse_when_readonly(effective_config, project, protocol) or (
+            not validate_control_fields(defect, effective_config, sync_context, protocol)
+        ):
+            return failed()
 
-        try:
-            target = self._resolve_target(project, effective_config)
-        except FileNotFoundError as exc:
-            protocol.add_general_error(str(exc), protocol_code=ProtocolCode.PROJECT_NOT_FOUND)
-            return ProtocolledString(value=None, protocol=protocol)
-
-        try:
-            with lock_defect_file(target.path):
-                return self._create_defect_in_locked_file(target, defect, sync_context, protocol)
-        except TimeoutError as exc:
+        def timed_out(exc: TimeoutError) -> None:
             logger.error("Failed to create defect in project '%s': %s", project, exc)
             protocol.add_general_error(str(exc), protocol_code=ProtocolCode.INSERT_ERROR)
-            return ProtocolledString(value=None, protocol=protocol)
+
+        return self._with_locked_target(
+            project,
+            effective_config,
+            protocol,
+            lambda target: self._create_defect_in_locked_file(
+                target, defect, sync_context, protocol
+            ),
+            failed=failed,
+            timed_out=timed_out,
+        )
 
     def _create_defect_in_locked_file(
         self,
@@ -394,7 +409,10 @@ class ExcelDefectClient(AbstractDefectClient):
             logger.error("Failed to create defect in project '%s': %s", target.project, exc)
             return ProtocolledString(value=None, protocol=protocol)
 
-        if not check_user_defined_fields(defect, target.config, new_defect_id, protocol):
+        if not (
+            check_user_defined_fields(defect, target.config, new_defect_id, protocol)
+            and self._has_room_for_a_row(target, len(df), protocol)
+        ):
             return ProtocolledString(value=None, protocol=protocol)
         values = defect_row_values(defect, target.config, new_defect_id, protocol)
 
@@ -425,35 +443,28 @@ class ExcelDefectClient(AbstractDefectClient):
         logger.debug("Updating defect '%s' in project '%s'", defect_id, project)
         protocol = Protocol()
 
-        if self._get_config_value("readonly", project):
-            protocol.add_error(
-                defect_id,
-                "Excel client is configured as read-only.",
-                protocol_code=ProtocolCode.INSERT_ACCESS_ERROR,
-            )
-            return protocol
-
         effective_config = self._get_effective_config(project)
-        if not validate_control_fields(defect, effective_config, sync_context, protocol):
+        if self._refuse_when_readonly(effective_config, defect_id, protocol) or (
+            not validate_control_fields(defect, effective_config, sync_context, protocol)
+        ):
             return protocol
 
-        try:
-            target = self._resolve_target(project, effective_config)
-        except FileNotFoundError as exc:
-            protocol.add_general_error(str(exc), protocol_code=ProtocolCode.PROJECT_NOT_FOUND)
-            return protocol
-
-        try:
-            with lock_defect_file(target.path):
-                return self._update_defect_in_locked_file(
-                    target, defect_id, defect, sync_context, protocol
-                )
-        except TimeoutError as exc:
+        def timed_out(exc: TimeoutError) -> None:
             logger.error(
                 "Failed to update defect '%s' in project '%s': %s", defect_id, project, exc
             )
             protocol.add_error(defect_id, str(exc), protocol_code=ProtocolCode.PUBLISH_ERROR)
-            return protocol
+
+        return self._with_locked_target(
+            project,
+            effective_config,
+            protocol,
+            lambda target: self._update_defect_in_locked_file(
+                target, defect_id, defect, sync_context, protocol
+            ),
+            failed=lambda: protocol,
+            timed_out=timed_out,
+        )
 
     def _update_defect_in_locked_file(
         self,
@@ -469,47 +480,25 @@ class ExcelDefectClient(AbstractDefectClient):
             protocol.add_general_error(str(exc), protocol_code=ProtocolCode.READ_ACCESS_ERROR)
             return protocol
 
-        row_idx = df.index[df["id"] == defect_id]
-        if row_idx.empty:
-            # A warning, as the legacy connector reported it: TestBench's connector knows
-            # DEFECT_NOT_FOUND only as one.
-            protocol.add_warning(
-                defect_id,
-                f"Defect '{defect_id}' not found in project '{target.project}'.",
-                protocol_code=ProtocolCode.DEFECT_NOT_FOUND,
-            )
-            logger.warning(
-                "Update failed: defect '%s' not found in project '%s'", defect_id, target.project
-            )
+        row_label = self._locate_unique_row(df, target, defect_id, "update", protocol)
+        if row_label is None:
             return protocol
-
-        if len(row_idx) > 1:
-            protocol.add_error(
-                defect_id,
-                f"Cannot update defect '{defect_id}': "
-                f"{describe_ambiguous_id(df, target.config, defect_id)}",
-                protocol_code=ProtocolCode.PUBLISH_ERROR,
-            )
-            logger.warning(
-                "Update refused: defect '%s' is used by %d rows in project '%s'",
-                defect_id,
-                len(row_idx),
-                target.project,
-            )
-            return protocol
+        current_row = df.loc[row_label]
 
         if not (
-            check_defect_transitions(defect, df.loc[row_idx], target.config, sync_context, protocol)
+            check_defect_transitions(
+                defect, df.loc[[row_label]], target.config, sync_context, protocol
+            )
             and check_user_defined_fields(
-                defect, target.config, defect_id, protocol, current_row=df.loc[row_idx[0]]
+                defect, target.config, defect_id, protocol, current_row=current_row
             )
         ):
             return protocol
         values = defect_row_values(defect, target.config, defect_id, protocol)
         # The id is what located the row; rewriting it would only reformat the cell.
         values.pop("id", None)
-        keep_shortened_cells(values, df.loc[row_idx[0]])
-        row_position = int(df.index.get_loc(row_idx[0]))
+        keep_shortened_cells(values, current_row)
+        row_position = int(df.index.get_loc(row_label))
 
         try:
             write_defect_row(sync_context, target.path, target.config, row_position, values)
@@ -536,29 +525,147 @@ class ExcelDefectClient(AbstractDefectClient):
         logger.debug("Deleting defect '%s' from project '%s'", defect_id, project)
         del defect
         protocol = Protocol()
-        if self._get_config_value("readonly", project):
-            protocol.add_error(
-                defect_id,
-                "Excel client is configured as read-only.",
-                protocol_code=ProtocolCode.INSERT_ACCESS_ERROR,
-            )
+        effective_config = self._get_effective_config(project)
+        if self._refuse_when_readonly(effective_config, defect_id, protocol):
             return protocol
 
-        try:
-            target = self._resolve_target(project, self._get_effective_config(project))
-        except FileNotFoundError as exc:
-            protocol.add_general_error(str(exc), protocol_code=ProtocolCode.PROJECT_NOT_FOUND)
-            return protocol
-
-        try:
-            with lock_defect_file(target.path):
-                return self._delete_defect_in_locked_file(target, defect_id, sync_context, protocol)
-        except TimeoutError as exc:
+        def timed_out(exc: TimeoutError) -> None:
             logger.error(
                 "Failed to delete defect '%s' from project '%s': %s", defect_id, project, exc
             )
             protocol.add_general_error(str(exc), protocol_code=ProtocolCode.PUBLISH_ERROR)
-            return protocol
+
+        return self._with_locked_target(
+            project,
+            effective_config,
+            protocol,
+            lambda target: self._delete_defect_in_locked_file(
+                target, defect_id, sync_context, protocol
+            ),
+            failed=lambda: protocol,
+            timed_out=timed_out,
+        )
+
+    def _has_room_for_a_row(
+        self, target: DefectFileTarget, row_position: int, protocol: Protocol
+    ) -> bool:
+        """Refuse a new row past the end of the worksheet, and warn when it is close."""
+        full, nearly_full = row_limit_problem(
+            target.path.suffix, target.config.defects_data_starting_line + row_position
+        )
+        if full:
+            protocol.add_general_error(full, protocol_code=ProtocolCode.INSERT_ERROR)
+            return False
+        if nearly_full:
+            protocol.add_general_warning(nearly_full, protocol_code=ProtocolCode.INSERT_WARNING)
+        return True
+
+    def _can_serve_project_folder(self, folder: Path) -> bool:
+        """Whether the service may offer *folder* as a project, as the legacy connector decided.
+
+        A folder the service cannot read holds no defects it could show, and one it cannot
+        write to would fail every change TestBench sends - unless the project is read-only.
+        """
+        try:
+            readonly = self._get_effective_config(folder.name).readonly
+        except Exception:
+            # A project whose own settings do not load is still listed: its requests report
+            # what is wrong, which says more than leaving it out without a word.
+            readonly = self.config.readonly
+        needed = os.R_OK | os.X_OK if readonly else os.R_OK | os.W_OK | os.X_OK
+        if os.access(folder, needed):
+            return True
+        logger.warning(
+            "Not offering project folder '%s': the service may not %s it.",
+            folder,
+            "read" if readonly else "read and write",
+        )
+        return False
+
+    def _refuse_when_readonly(
+        self, config: ExcelDefectClientConfig, key: str, protocol: Protocol
+    ) -> bool:
+        """Report a write to a read-only project; True when the write must not go ahead."""
+        if not config.readonly:
+            return False
+        protocol.add_error(
+            key,
+            "Excel client is configured as read-only.",
+            protocol_code=ProtocolCode.INSERT_ACCESS_ERROR,
+        )
+        return True
+
+    def _with_locked_target(  # noqa: PLR0913
+        self,
+        project: str,
+        config: ExcelDefectClientConfig,
+        protocol: Protocol,
+        operation: Callable[[DefectFileTarget], _Result],
+        *,
+        failed: Callable[[], _Result],
+        timed_out: Callable[[TimeoutError], None],
+    ) -> _Result:
+        """Run *operation* on the project's defect file while holding its lock.
+
+        A project without a defect file is reported as `PROJECT_NOT_FOUND`; a lock that cannot
+        be taken goes to *timed_out*. Either way the answer is what *failed* returns.
+        """
+        try:
+            target = self._resolve_target(project, config)
+        except FileNotFoundError as exc:
+            protocol.add_general_error(str(exc), protocol_code=ProtocolCode.PROJECT_NOT_FOUND)
+            return failed()
+        try:
+            with lock_defect_file(target.path):
+                return operation(target)
+        except TimeoutError as exc:
+            timed_out(exc)
+            return failed()
+
+    def _locate_unique_row(
+        self,
+        df: pd.DataFrame,
+        target: DefectFileTarget,
+        defect_id: str,
+        verb: str,
+        protocol: Protocol,
+    ) -> Any | None:
+        """The index label of the one row holding *defect_id*, or None after reporting why not.
+
+        No row is a `DEFECT_NOT_FOUND` warning - TestBench's connector knows it only as one.
+        Several rows are an error: acting on one of them would leave the others behind as
+        stale copies of the same defect, and acting on all would touch rows nobody asked for.
+        """
+        row_idx = df.index[df["id"] == defect_id]
+        if row_idx.empty:
+            protocol.add_warning(
+                defect_id,
+                f"Defect '{defect_id}' not found in project '{target.project}'.",
+                protocol_code=ProtocolCode.DEFECT_NOT_FOUND,
+            )
+            logger.warning(
+                "%s failed: defect '%s' not found in project '%s'",
+                verb.capitalize(),
+                defect_id,
+                target.project,
+            )
+            return None
+        if len(row_idx) > 1:
+            protocol.add_error(
+                defect_id,
+                f"Cannot {verb} defect '{defect_id}': "
+                f"{describe_ambiguous_id(df, target.config, defect_id)}",
+                protocol_code=ProtocolCode.PUBLISH_ERROR,
+            )
+            logger.warning(
+                "%s refused: defect '%s' is used by %d rows in project '%s'",
+                verb.capitalize(),
+                defect_id,
+                len(row_idx),
+                target.project,
+            )
+            return None
+        return row_idx[0]
 
     def _delete_defect_in_locked_file(
         self,
@@ -573,37 +680,10 @@ class ExcelDefectClient(AbstractDefectClient):
             protocol.add_general_error(str(exc), protocol_code=ProtocolCode.READ_ACCESS_ERROR)
             return protocol
 
-        row_idx = df.index[df["id"] == defect_id]
-        if row_idx.empty:
-            # A warning, as the legacy connector reported it: TestBench's connector knows
-            # DEFECT_NOT_FOUND only as one.
-            protocol.add_warning(
-                defect_id,
-                f"Defect '{defect_id}' not found in project '{target.project}'.",
-                protocol_code=ProtocolCode.DEFECT_NOT_FOUND,
-            )
-            logger.warning(
-                "Delete failed: defect '%s' not found in project '%s'", defect_id, target.project
-            )
+        row_label = self._locate_unique_row(df, target, defect_id, "delete", protocol)
+        if row_label is None:
             return protocol
-
-        if len(row_idx) > 1:
-            # Dropping every match would delete rows the user never asked about.
-            protocol.add_error(
-                defect_id,
-                f"Cannot delete defect '{defect_id}': "
-                f"{describe_ambiguous_id(df, target.config, defect_id)}",
-                protocol_code=ProtocolCode.PUBLISH_ERROR,
-            )
-            logger.warning(
-                "Delete refused: defect '%s' is used by %d rows in project '%s'",
-                defect_id,
-                len(row_idx),
-                target.project,
-            )
-            return protocol
-
-        row_position = int(df.index.get_loc(row_idx[0]))
+        row_position = int(df.index.get_loc(row_label))
 
         try:
             delete_defect_row(target.path, target.config, row_position)
@@ -684,7 +764,7 @@ class ExcelDefectClient(AbstractDefectClient):
         df: pd.DataFrame,
     ) -> DefectWithAttributes:
         data = defect.model_dump()
-        attribute_fields = self._get_config_value("attributes", project=project) or []
+        attribute_fields = self._get_effective_config(project).attributes or []
         attributes = {}
         for col in df.columns:
             if col in attribute_fields:
@@ -695,7 +775,7 @@ class ExcelDefectClient(AbstractDefectClient):
 
     def get_user_defined_attributes(self, project: str | None) -> list[UserDefinedAttribute]:
         udfs: list[UserDefinedAttribute] = []
-        for udf in self._get_config_value("udfs", project) or []:
+        for udf in self._get_effective_config(project).udfs or []:
             boolean_value = None
             string_value = udf.value
             if udf.type is ValueType.BOOLEAN and udf.value is not None:
@@ -723,7 +803,7 @@ class ExcelDefectClient(AbstractDefectClient):
         return self._run_sync_hook(project, sync_type, "postsync")
 
     def _run_sync_hook(self, project: str, sync_type: str, hook_type: str) -> Protocol:
-        commands = self._get_config_value("commands", project=project)
+        commands = self._get_effective_config(project).commands
         return execute_sync_hook(
             project,
             sync_type,
@@ -754,22 +834,6 @@ class ExcelDefectClient(AbstractDefectClient):
         # Additionally, the reason why the defect was filtered out could not be propagated
         # to the user.
         return body
-
-    def _get_config_value(self, attr: str, project: str | None = None) -> Any:
-        """
-        Retrieve a configuration value, optionally project-specific, falling back to global config.
-
-        This reads the *effective* config rather than `config.projects` directly. Reading the
-        latter skipped `<Project>.properties` entirely, so a file overriding e.g. `fileType`
-        silently did nothing while the same key set in `config.toml` worked.
-
-        Args:
-            attr (str): The attribute name to retrieve.
-            project (str | None): The project name, if any.
-        Returns:
-            The value of the attribute, or None if not found.
-        """
-        return getattr(self._get_effective_config(project), attr, None)  # type: ignore
 
     def _get_buffer_cleanup_interval_seconds(self, config: ExcelDefectClientConfig) -> float:
         return float(getattr(config, "buffer_cleanup_interval_minutes", 0) or 0) * 60

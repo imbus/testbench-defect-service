@@ -23,11 +23,9 @@ from testbench_defect_service.clients.excel.utils import (
     is_blank_cell,
     is_blank_row,
     logical_field_names,
-    map_and_rename_columns,
     next_defect_id,
     optional_row_value,
     parse_boolean_udf_value,
-    read_header_columns_from_file_path,
     resolve_sheet_name,
     resolve_visible_sheet_name,
     row_value,
@@ -143,97 +141,6 @@ def sync_context() -> Callable[..., SyncContext]:
 
 
 # ---------------------------------------------------------------------------
-# Tests: read_header_columns_from_file_path
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-class TestReadHeaderColumnsFromFilePath:
-    def test_csv_returns_1_indexed_dict(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title,status\nD-1,Bug,Open\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_tsv_returns_correct_columns(self, tmp_path: Path) -> None:
-        tsv_file = tmp_path / "defects.tsv"
-        tsv_file.write_text("id\ttitle\tstatus\nD-1\tBug\tOpen\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(tsv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_non_default_header_line(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text(
-            "metadata\nmore metadata\nid,title,status\nD-1,Bug,Open\n",
-            encoding="utf-8",
-        )
-
-        result = read_header_columns_from_file_path(
-            csv_file, _make_csv_config(tmp_path, header_line=3)
-        )
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_trailing_empty_columns_are_stripped(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title,,\nD-1,Bug,,\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title"}
-
-    def test_xlsx_returns_correct_columns(self, tmp_path: Path) -> None:
-        xlsx_file = tmp_path / "defects.xlsx"
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        assert ws is not None
-        ws.title = "Sheet1"
-        ws.append(["id", "title", "status"])
-        ws.append(["D-1", "Bug", "Open"])
-        wb.save(xlsx_file)
-
-        result = read_header_columns_from_file_path(xlsx_file, _make_xlsx_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_unsupported_extension_raises(self, tmp_path: Path) -> None:
-        unsupported_file = tmp_path / "defects.ods"
-        unsupported_file.write_text("id,title\n", encoding="utf-8")
-
-        with pytest.raises(ValueError, match="Unsupported file format"):
-            read_header_columns_from_file_path(unsupported_file, _make_csv_config(tmp_path))
-
-    def test_header_line_beyond_file_raises(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title\n", encoding="utf-8")
-
-        with pytest.raises(ValueError, match="Header row"):
-            read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path, header_line=5))
-
-    def test_utf8_bom_is_stripped_from_first_header(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title,status\nD-1,Bug,Open\n", encoding="utf-8-sig")
-
-        result = read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_protocol_none_does_not_raise(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title\nD-1,Bug\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(
-            csv_file, _make_csv_config(tmp_path), protocol=None
-        )
-
-        assert result == {1: "id", 2: "title"}
-
-
-# ---------------------------------------------------------------------------
 # Tests: get_column_mapping_for_config
 # ---------------------------------------------------------------------------
 
@@ -323,75 +230,6 @@ class TestGetColumnMappingForConfig:
         assert result is None
         assert protocol.generalErrors is not None
         assert len(protocol.generalErrors) == 3
-
-
-# ---------------------------------------------------------------------------
-# Tests: map_and_rename_columns
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-class TestMapAndRenameColumns:
-    def test_renames_columns_to_header_values(self, column_mapping_config, sync_context) -> None:
-        config = column_mapping_config()
-        ctx = sync_context()
-        header = {1: "Defect ID", 2: "Summary", 3: "Refs", 4: "Reporter", 5: "Last Edit", 6: "Desc"}
-        df = pd.DataFrame(
-            {
-                "id": ["D-1"],
-                "title": ["Bug"],
-                "references": ["R-1"],
-                "reporter": ["Alice"],
-                "lastEdited": ["2024-01-01"],
-                "description": ["A bug"],
-            }
-        )
-
-        result = map_and_rename_columns(ctx, config, header, df)
-
-        assert list(result.columns) == [
-            "Defect ID",
-            "Summary",
-            "Refs",
-            "Reporter",
-            "Last Edit",
-            "Desc",
-        ]
-
-    def test_df_columns_not_in_header_are_kept_unchanged(
-        self, column_mapping_config, sync_context
-    ) -> None:
-        config = column_mapping_config()
-        ctx = sync_context()
-        header = {1: "Defect ID"}
-        df = pd.DataFrame({"id": ["D-1"], "title": ["Bug"]})
-
-        result = map_and_rename_columns(ctx, config, header, df)
-
-        assert "Defect ID" in result.columns
-        assert "title" in result.columns
-
-    def test_extra_df_columns_outside_mapping_are_preserved(
-        self, column_mapping_config, sync_context
-    ) -> None:
-        config = column_mapping_config()
-        ctx = sync_context()
-        header = {1: "Defect ID", 2: "Summary", 3: "Refs", 4: "Reporter", 5: "Last Edit", 6: "Desc"}
-        df = pd.DataFrame(
-            {
-                "id": ["D-1"],
-                "title": ["Bug"],
-                "references": ["R-1"],
-                "reporter": ["Alice"],
-                "lastEdited": ["2024-01-01"],
-                "description": ["A bug"],
-                "extra": ["value"],
-            }
-        )
-
-        result = map_and_rename_columns(ctx, config, header, df)
-
-        assert "extra" in result.columns
 
 
 # ---------------------------------------------------------------------------

@@ -22,6 +22,8 @@ excel/                     <- excel_file_path
 
 :::note
 `excel_file_path` points at the **root directory**, not at a single file. Project names in TestBench correspond to the subdirectory names.
+
+Only subdirectories the service account may read are offered as projects, and — unless the project is `readonly` — write to as well, as the legacy connector did. A subdirectory left out for that reason is named in the log.
 :::
 
 Within the file, one row is one defect. The row and column layout is described entirely through configuration:
@@ -128,6 +130,7 @@ values        = ["open", "in_progress", "closed"]
 | Option          | Type   | Description                                                                                          | Required | Default             |
 | --------------- | ------ | ---------------------------------------------------------------------------------------------------- | -------- | ------------------- |
 | `system_name` | String | Display name shown in TestBench. Must match the name in the DMProxy properties file or during setup. | No       | `"DefectService"` |
+| `system_version` | String | When set, TestBench describes the system as `<system_name> - <system_version>`, as with the legacy connector. Otherwise the description is `Excel Defect Manager`. | No | — |
 
 **Storage**
 
@@ -595,6 +598,7 @@ udf.attr1.required=false
 | Legacy key                       | TOML option                         |
 | -------------------------------- | ----------------------------------- |
 | `systemName`                   | `system_name`                     |
+| `systemVersion`                | `system_version`                  |
 | `excelFilePath`                | `excel_file_path`                 |
 | `worksheetName`                | `worksheet_name`                  |
 | `fileType`                     | `file_type`                       |
@@ -699,4 +703,5 @@ If the directory holding the defect file is not writable, the sidecar cannot be 
 | **Single-character separators only**          | `separator` must be exactly one character. A longer value fails the operation with`Unsupported separator '<value>' for '<file>'`, on reads as well as writes.                                                              |
 | **Editing during a sync**                     | The client locks the file against other writers, but not against a person: avoid editing the spreadsheet while a sync is running. Note that Excel itself holds an exclusive lock on an open workbook, which makes writes fail. |
 | **One file per project**                      | Only the first file matching`file_type` in a project directory is used. Additional files are ignored.                                                                                                                        |
+| **Rows per worksheet**                        | An `.xlsx` sheet holds at most 1 048 576 rows. Creating a defect in the last 36 of them adds a warning; past the last one the create fails with an error. Move older defects to another file in time. |
 | **`defect_id_starting_value` applies once** | It sets the number of the*first* generated ID only. Once the file carries IDs matching`id_prefix`, the next ID always continues from the highest existing one.                                                             |

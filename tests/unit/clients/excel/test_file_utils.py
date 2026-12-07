@@ -10,7 +10,7 @@ import pytest
 
 from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
-    UserDefiendAttributes,
+    UserDefinedAttributeConfig,
 )
 from testbench_defect_service.clients.excel.file_utils import (
     _cell_value,
@@ -642,7 +642,7 @@ class TestLoadDataFrameFormats:
         date_config = config.model_copy(
             update={
                 "lastedit_column_no": 3,
-                "udfs": [UserDefiendAttributes(name="due", column=4, type=ValueType.STRING)],
+                "udfs": [UserDefinedAttributeConfig(name="due", column=4, type=ValueType.STRING)],
             }
         )
 
@@ -663,7 +663,7 @@ class TestLoadDataFrameFormats:
         udf_config = config.model_copy(
             update={
                 "udfs": [
-                    UserDefiendAttributes(
+                    UserDefinedAttributeConfig(
                         name="isFixed",
                         column=3,
                         type=ValueType.BOOLEAN,
@@ -785,7 +785,7 @@ class TestBooleanUdfBlankPreservation:
     @pytest.fixture
     def boolean_config(self, config: ExcelDefectClientConfig) -> ExcelDefectClientConfig:
         config.udfs = [
-            UserDefiendAttributes(
+            UserDefinedAttributeConfig(
                 name="isOpen",
                 column=3,
                 type=ValueType.BOOLEAN,
@@ -835,7 +835,7 @@ class TestBooleanUdfBlankPreservation:
     def test_labels_default_to_true_and_false(self, config: ExcelDefectClientConfig):
         """Without configured labels the cells hold 'true' and 'false', as in the legacy
         connector - not a blank for true and 'false' for everything read."""
-        config.udfs = [UserDefiendAttributes(name="isOpen", column=3, type=ValueType.BOOLEAN)]
+        config.udfs = [UserDefinedAttributeConfig(name="isOpen", column=3, type=ValueType.BOOLEAN)]
         df = pd.DataFrame({"isOpen": ["true", "false", ""]})
 
         map_boolean_values(config, df)
@@ -1087,7 +1087,7 @@ class TestBooleanLabelsOnRead:
         config: ExcelDefectClientConfig,
     ):
         config.udfs = [
-            UserDefiendAttributes(
+            UserDefinedAttributeConfig(
                 name="isOpen", column=2, type=ValueType.BOOLEAN, trueValue="yes", falseValue="no"
             )
         ]
