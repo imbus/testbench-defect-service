@@ -173,7 +173,17 @@ Without a terminal, `migrate` stops and names the option to pass.
 testbench-defect-service migrate --from genericexcel.properties
 ```
 
-A legacy `.properties` file is a list of `key=value` lines; `#` and `!` start a comment:
+A legacy `.properties` file is read exactly as the legacy connector read it, with Java's
+`Properties` rules — the service reads a `<Project>.properties` file the same way:
+
+- `key=value`, `key: value` or `key value`; `#` and `!` start a comment.
+- `\` is an escape character: write a Windows path as `C:\\scripts\\export.bat`. A single
+  `\s` is just `s`, so `C:\scripts` would become `C:scripts`. `\uXXXX` is a Unicode
+  character, and a `\` at the end of a line continues the value on the next one.
+- The file is ISO-8859-1, as Java read it; a UTF-8 file is recognised as well.
+- Every value is trimmed, except `defect.id.prefix`.
+- Lists — `controlFields` and `<field>.value` — are split at `separator`, as the connector
+  split them, and at `,` only when `separator` is not set.
 
 ```properties
 # genericexcel.properties
@@ -182,6 +192,7 @@ excelFilePath=C:\\defects\\excel
 fileType=.xlsx
 worksheetName=Defects
 readOnly=false
+separator=,
 defects.header.line=1
 defects.data.startingLine=2
 defect.id.columnNo=1
@@ -191,9 +202,14 @@ defect.lastedited.columnNo=5
 # The prefix ends in a space, which is kept: ids look like "Bug 0117".
 defect.id.prefix=Bug 
 
+# Every field listed here needs its <field>.columnNo, or the migration stops.
 controlFields=status,priority,class
 status.columnNo=7
 status.value=open,in_progress,closed
+priority.columnNo=8
+priority.value=high,low
+class.columnNo=9
+class.value=bug,feature
 
 status.controlfield.name=status
 open.transition.number=1
@@ -201,7 +217,7 @@ open.transition1=open-in_progress
 in_progress.transition.number=1
 in_progress.transition1=in_progress-closed
 
-presync.manual.command="C:\scripts\export.bat" "%1"
+presync.manual.command="C:\\scripts\\export.bat" "%1"
 
 udf.attr.number=1
 udf.attr1.name=Customer

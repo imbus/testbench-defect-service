@@ -52,12 +52,23 @@ def control_field_names_match(attribute: str | None, field_name: str) -> bool:
     return attribute in _CLASS_FIELD_NAMES and field_name in _CLASS_FIELD_NAMES
 
 
-def _split_csv(raw_value: Any) -> list[str]:
+def _legacy_list_separator(data: dict[str, Any]) -> str:
+    """The character the legacy connector split `controlFields` and `<field>.value` at.
+
+    That was `separator` - the same key that separates the columns of a delimited file - and
+    a comma only where it is not set. Splitting at a comma regardless left a file with
+    `separator=;` without a single control field.
+    """
+    separator = data.get("separator")
+    return separator if isinstance(separator, str) and separator else ","
+
+
+def _split_legacy_list(raw_value: Any, separator: str = ",") -> list[str]:
     if raw_value is None:
         return []
     if isinstance(raw_value, list):
         return [str(item).strip() for item in raw_value if str(item).strip()]
-    return [part.strip() for part in str(raw_value).split(",") if part.strip()]
+    return [part.strip() for part in str(raw_value).split(separator) if part.strip()]
 
 
 def normalize_file_type(value: Any) -> str | None:
@@ -126,38 +137,90 @@ def _normalize_control_field_name(name: str) -> str:
 
 
 def _parse_legacy_control_fields(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build the control fields `controlFields` lists.
+
+    Raises:
+        ValueError: When a listed field has no `<name>.columnNo`. The legacy connector
+            refused to start then; dropping the field instead lost it without a word.
+    """
+    separator = _legacy_list_separator(data)
     result: list[dict[str, Any]] = []
-    for raw_name in _split_csv(data.get("controlFields")):
+    for raw_name in _split_legacy_list(data.get("controlFields"), separator):
         column_number = data.get(f"{raw_name}.columnNo")
         if column_number in (None, ""):
-            continue
+            hint = ""
+            if separator != "," and "," in raw_name:
+                hint = (
+                    f" controlFields is split at the separator '{separator}', as the legacy "
+                    "connector split it, not at ','."
+                )
+            raise ValueError(
+                f"Control field '{raw_name}' is listed in controlFields, but "
+                f"'{raw_name}.columnNo' is not set.{hint}"
+            )
         result.append(
             {
                 "name": _normalize_control_field_name(raw_name),
                 "column_number": column_number,
-                "values": _split_csv(data.get(f"{raw_name}.value")),
+                "values": _split_legacy_list(data.get(f"{raw_name}.value"), separator),
             }
         )
     return result
 
 
-def _parse_legacy_transitions(data: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
-    result: dict[str, list[dict[str, str]]] = {}
+def _parse_legacy_transitions(data: dict[str, Any]) -> dict[str, list[str]]:
+    """Collect `<prefix>.transitionN` values by prefix, unsplit.
+
+    Where `New-In-Progress` divides depends on the states of the control field the group
+    belongs to, which is only known once the group is attached - see
+    `_split_legacy_transition`.
+    """
+    result: dict[str, list[str]] = {}
     for key in sorted(data):
         if key.endswith(".transition.number"):
             continue
         match = re.fullmatch(r"(.+)\.transition\d+", key)
         if not match:
             continue
-        raw_transition = str(data[key]).strip()
-        if "-" not in raw_transition:
-            continue
-        from_state, to_state = raw_transition.split("-", 1)
         field_name = _normalize_control_field_name(match.group(1))
-        result.setdefault(field_name, []).append(
-            {"from_state": from_state.strip(), "to_state": to_state.strip()}
-        )
+        result.setdefault(field_name, []).append(str(data[key]).strip())
     return result
+
+
+def _split_legacy_transition(raw: str, prefix: str, values: list[Any]) -> dict[str, str]:
+    """Split a legacy `<from>-<to>` transition, where state names may contain `-` too.
+
+    The connector read `New.transition1=New-In-Progress` as leading away from `New`, the
+    state the key names, and took the rest as the target. A group keyed by the control field
+    (`status.transition1`) names no state, so it is split where both sides are states of the
+    field. Splitting at the first `-` turned `In-Progress-Done` into `In` -> `Progress-Done`.
+
+    Raises:
+        ValueError: When no split, or more than one, gives two states of the field.
+    """
+    states = {str(value) for value in values}
+    if prefix in states and raw.startswith(f"{prefix}-"):
+        return {"from_state": prefix, "to_state": raw[len(prefix) + 1 :].strip()}
+
+    splits = [
+        (raw[:index].strip(), raw[index + 1 :].strip())
+        for index, char in enumerate(raw)
+        if char == "-"
+    ]
+    if states:
+        splits = [split for split in splits if split[0] in states and split[1] in states]
+    if len(splits) == 1:
+        from_state, to_state = splits[0]
+        return {"from_state": from_state, "to_state": to_state}
+
+    location = f"Transition '{raw}' ({prefix}.transitionN)"
+    if not splits:
+        expected = "two of its states" if states else "two states"
+        raise ValueError(f"{location} is not '<from>-<to>' with {expected} on either side.")
+    raise ValueError(
+        f"{location} can be read as more than one '<from>-<to>' pair. Rename the states, or "
+        "key the transitions by the state they leave: '<from>.transition1=<from>-<to>'."
+    )
 
 
 def _control_field_owning_state(control_fields: list[dict[str, Any]], state: str) -> int | None:
@@ -181,7 +244,7 @@ def _index_of_control_field(control_fields: list[dict[str, Any]], name: str | No
 
 def _attach_legacy_transitions(
     normalized: dict[str, Any],
-    legacy_transitions: dict[str, list[dict[str, str]]],
+    legacy_transitions: dict[str, list[str]],
     status_field_name: str | None = None,
 ) -> None:
     """Attach each legacy transition group to the control field it belongs to.
@@ -218,10 +281,13 @@ def _attach_legacy_transitions(
             continue
         if control_fields[index].get("transitions"):
             continue
-        collected.setdefault(index, []).extend(transitions)
+        values = control_fields[index].get("values") or []
+        collected.setdefault(index, []).extend(
+            _split_legacy_transition(raw, prefix, values) for raw in transitions
+        )
 
-    for index, transitions in collected.items():
-        control_fields[index]["transitions"] = transitions
+    for index, split_transitions in collected.items():
+        control_fields[index]["transitions"] = split_transitions
 
 
 def _parse_legacy_udfs(data: dict[str, Any]) -> list[dict[str, Any]]:

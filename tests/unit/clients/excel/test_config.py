@@ -576,3 +576,97 @@ class TestXlsNeedsAnExplicitReadonly:
 
     def test_a_project_file_spells_readonly_as_the_legacy_connector_did(self) -> None:
         assert ProjectConfig.model_validate({"readOnly": "true"}).readonly is True
+
+
+def _legacy_config(**properties: str) -> ExcelDefectClientConfig:
+    return ExcelDefectClientConfig.model_validate({"excelFilePath": "defects", **properties})
+
+
+@pytest.mark.unit
+class TestLegacyControlFieldsAsTheConnectorReadThem:
+    def test_a_listed_field_without_a_column_is_an_error_naming_it(self) -> None:
+        """The connector refused to start; dropping `priority` lost it without a word."""
+        with pytest.raises(ValidationError, match=r"'priority\.columnNo' is not set"):
+            _legacy_config(
+                controlFields="status,priority",
+                **{"status.columnNo": "4", "status.value": "New,Done"},
+            )
+
+    def test_lists_are_split_at_the_configured_separator(self) -> None:
+        config = _legacy_config(
+            separator=";",
+            controlFields="status;priority",
+            **{
+                "status.columnNo": "4",
+                "status.value": "New;In Progress, really;Done",
+                "priority.columnNo": "5",
+                "priority.value": "High;Low",
+            },
+        )
+
+        assert [(field.name, field.values) for field in config.control_fields] == [
+            ("status", ["New", "In Progress, really", "Done"]),
+            ("priority", ["High", "Low"]),
+        ]
+
+    def test_a_comma_list_under_another_separator_says_why_it_fails(self) -> None:
+        with pytest.raises(ValidationError, match="split at the separator ';'"):
+            _legacy_config(
+                separator=";",
+                controlFields="status,priority",
+                **{"status.columnNo": "4", "priority.columnNo": "5"},
+            )
+
+    def test_without_a_separator_lists_are_split_at_commas(self) -> None:
+        config = _legacy_config(
+            controlFields="status", **{"status.columnNo": "4", "status.value": "New,Done"}
+        )
+
+        assert config.control_fields[0].values == ["New", "Done"]
+
+
+_HYPHENATED_STATES = {
+    "controlFields": "status",
+    "status.columnNo": "4",
+    "status.value": "New,In-Progress,Re-Opened,Done",
+}
+
+
+@pytest.mark.unit
+class TestLegacyTransitionsBetweenHyphenatedStates:
+    @staticmethod
+    def _transitions(**keys: str) -> list[tuple[str, str]]:
+        config = _legacy_config(**_HYPHENATED_STATES, **keys)
+        return [(t.from_state, t.to_state) for t in config.control_fields[0].transitions]
+
+    def test_a_state_keyed_transition_leaves_the_state_the_key_names(self) -> None:
+        assert self._transitions(
+            **{
+                "In-Progress.transition.number": "1",
+                "In-Progress.transition1": "In-Progress-Re-Opened",
+            }
+        ) == [("In-Progress", "Re-Opened")]
+
+    def test_a_field_keyed_transition_splits_where_both_sides_are_states(self) -> None:
+        assert self._transitions(**{"status.transition1": "In-Progress-Done"}) == [
+            ("In-Progress", "Done")
+        ]
+
+    def test_a_transition_that_fits_no_two_states_is_an_error(self) -> None:
+        with pytest.raises(ValidationError, match="'New-Closed'"):
+            self._transitions(**{"status.transition1": "New-Closed"})
+
+    def test_a_transition_without_a_hyphen_is_an_error(self) -> None:
+        with pytest.raises(ValidationError, match="'<from>-<to>'"):
+            self._transitions(**{"New.transition1": "Done"})
+
+    def test_a_transition_that_splits_two_ways_is_an_error(self) -> None:
+        with pytest.raises(ValidationError, match="more than one"):
+            _legacy_config(
+                controlFields="status",
+                **{
+                    "status.columnNo": "4",
+                    "status.value": "A,A-B,B-C,C",
+                    "status.transition1": "A-B-C",
+                },
+            )

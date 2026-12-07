@@ -30,6 +30,7 @@ from testbench_defect_service.utils.config_wizard import (
     store_client_secret_in_env,
 )
 from testbench_defect_service.utils.dependencies import check_client_dependencies
+from testbench_defect_service.utils.properties import read_properties_entries
 from testbench_defect_service.utils.wizard import SCHEMA_KEYS, get_field_extra, prompt_model_fields
 
 if sys.version_info >= (3, 11):
@@ -117,8 +118,6 @@ class _LegacyLineFormat(NamedTuple):
     other_source_type: str
     #: Whether `key: {` ... `}` blocks are read, flattened to dotted keys.
     nested_blocks: bool = False
-    #: Keys whose value keeps its trailing whitespace, because the wrapper read it untrimmed.
-    untrimmed_keys: frozenset[str] = frozenset()
 
 
 _CONF_LINE_FORMAT = _LegacyLineFormat(
@@ -132,18 +131,10 @@ _CONF_LINE_FORMAT = _LegacyLineFormat(
     nested_blocks=True,
 )
 
-_PROPERTIES_LINE_FORMAT = _LegacyLineFormat(
-    separator="=",
-    line_example="key=value",
-    comment_prefixes=("#", "!"),
-    strip_quotes=False,
-    other_separator=":",
-    other_description="a Jira .conf file",
-    other_source_type="jira",
-    # `defect.id.prefix=Bug ` ends in a space on purpose: the connector built ids as prefix
-    # plus number, so trimming it would number the next defect `Bug0118` after `Bug 0117`.
-    untrimmed_keys=frozenset({"defect.id.prefix"}),
-)
+#: Key prefixes only the Jira wrapper's `.conf` uses. A `.properties` file is read with
+#: Java's syntax, which accepts `key: value` too, so the separator does not give a `.conf`
+#: away - its keys do.
+_JIRA_KEY_PREFIXES = ("jira.", "wrapper.")
 
 
 def _wrong_format_hint(line: str, line_format: _LegacyLineFormat) -> str:
@@ -181,20 +172,14 @@ def _track_block(line: str, blocks: list[str], location: str) -> bool:
     return False
 
 
-def _split_entry(line: str, line_format: _LegacyLineFormat, raw_line: str) -> tuple[str, str]:
-    """Split a `key<separator>value` *line* into its stripped key and value.
-
-    The value of an `untrimmed_keys` entry is taken from *raw_line* instead, so that it keeps
-    the trailing whitespace the stripped *line* no longer has.
-    """
+def _split_entry(line: str, line_format: _LegacyLineFormat) -> tuple[str, str]:
+    """Split a `key<separator>value` *line* into its stripped key and value."""
     raw_key, raw_value = line.split(line_format.separator, 1)
     key = raw_key.strip()
     value = raw_value.strip()
     if line_format.strip_quotes:
         key = key.removeprefix('"').removesuffix('"')
         value = value.removeprefix('"').removesuffix('"')
-    if key in line_format.untrimmed_keys:
-        value = raw_line.split(line_format.separator, 1)[1].lstrip()
     return key, value
 
 
@@ -237,7 +222,7 @@ def _parse_legacy_file(file_path: Path, line_format: _LegacyLineFormat) -> dict[
                 f"{_wrong_format_hint(line, line_format)}"
             )
 
-        key, value = _split_entry(line, line_format, raw_line)
+        key, value = _split_entry(line, line_format)
         key = ".".join([*blocks, key])
 
         previous = config.get(key)
@@ -269,10 +254,44 @@ def parse_properties_file(file_path: Path) -> dict[str, Any]:
     """
     Parses a legacy `.properties` file and returns its contents as a dictionary.
 
+    Read exactly as the service reads a `<Project>.properties` - see `utils.properties` - so
+    a migrated value is the one the legacy connector used: escaped backslashes in a Windows
+    path, `\\uXXXX` escapes, continued lines and ISO-8859-1 umlauts all read as Java read them.
+
     Args:
         file_path (Path): The path to the .properties configuration file.
+
+    Raises:
+        ConfConversionError: When the file is missing or unreadable, when it looks like a
+            Jira `.conf` file, or when a key is set twice to different values.
     """
-    return _parse_legacy_file(file_path, _PROPERTIES_LINE_FORMAT)
+    if not file_path.exists():
+        raise ConfConversionError(f"Configuration file not found: {file_path}")
+    try:
+        entries = read_properties_entries(file_path)
+    except OSError as e:
+        raise ConfConversionError(f"Failed to read {file_path.name}: {e}") from e
+
+    config: dict[str, Any] = {}
+    for entry in entries:
+        location = f"{file_path.name} line {entry.line}"
+        if (
+            entry.key.startswith(_JIRA_KEY_PREFIXES)
+            or entry.key == "}"
+            or entry.value.endswith("{")
+        ):
+            raise ConfConversionError(
+                f"{location}: '{entry.key}' belongs to a Jira wrapper configuration, not to an "
+                "Excel .properties file. Migrate it with --type jira."
+            )
+        previous = config.get(entry.key)
+        if previous is not None and previous != entry.value:
+            raise ConfConversionError(
+                f"{location}: '{entry.key}' is set twice, to '{previous}' and "
+                f"'{entry.value}'. Remove one of them before migrating."
+            )
+        config[entry.key] = entry.value
+    return config
 
 
 def auth_field_names() -> set[str]:

@@ -463,6 +463,7 @@ instead.
 Only `<Project>.properties` is picked up — `<Project>.toml` is not. The name must
 match the directory exactly, including case. Since `.properties` is a Java format,
 `\` is an escape character in values: write paths as `C:/path/x` or `C:\\path\\x`.
+The file is read as ISO-8859-1, as Java read it, unless it is valid UTF-8.
 
 :::
 
@@ -608,8 +609,8 @@ Structured settings are reassembled from their numbered legacy keys:
 
 | Legacy pattern                                                                                           | Becomes                                                                                                                                             |
 | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `controlFields`, `<field>.columnNo`, `<field>.value`                                               | one`control_fields` entry per listed field, under the name it has in the file                                                                      |
-| `<field>.transition<n>` or `<state>.transition<n>` with a `from-to` value                             | one`transitions` entry on the control field named by the prefix. A state prefix (`New.transition1=New-InProgress`, the connector's own spelling) goes to the field `status.controlfield.name` names, or without that key to the first field listing the state among its `values`; a prefix that is neither is logged and ignored |
+| `controlFields`, `<field>.columnNo`, `<field>.value`                                               | one`control_fields` entry per listed field, under the name it has in the file. Both lists are split at `separator`, as the connector split them (at `,` when `separator` is not set). A listed field without `<field>.columnNo` is an error that names it |
+| `<field>.transition<n>` or `<state>.transition<n>` with a `from-to` value                             | one`transitions` entry on the control field named by the prefix. A state prefix (`New.transition1=New-InProgress`, the connector's own spelling) goes to the field `status.controlfield.name` names, or without that key to the first field listing the state among its `values`; a prefix that is neither is logged and ignored. State names may contain `-`: a state-keyed entry leaves the state its key names (`In-Progress.transition1=In-Progress-Done`), a field-keyed one is split where both sides are values of the field. A value that fits no pair of states, or more than one, is an error |
 | `status.controlfield.name`                                                                           | names the control field that receives the `<state>.transition<n>` entries |
 | `presync.<type>.command`, `postsync.<type>.command` (`scheduled`, `manual`, `partial`)             | the `commands` table; the command line is kept as written, including its arguments and `%1`. See [Sync hooks](#sync-hooks) |
 | `udf.attr<n>.name`, `.column`, `.type`, `.required`, `.value`, `.trueValue`, `.falseValue` | one`udfs` entry each                                                                                                                              |

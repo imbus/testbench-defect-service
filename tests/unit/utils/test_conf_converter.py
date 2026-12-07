@@ -1054,3 +1054,10 @@ class TestTheExcelAccessIsDecidedNotDefaulted:
 
         client_config = tomllib.loads(converted.toml)["testbench-defect-service"]["client_config"]
         assert client_config["readonly"] is False
+
+
+@pytest.mark.unit
+def test_a_control_field_without_a_column_stops_the_migration() -> None:
+    """It used to vanish from the converted configuration without a word."""
+    with pytest.raises(ConfConversionError, match=r"priority\.columnNo"):
+        _excel_client_config(controlFields="status,class,priority")
