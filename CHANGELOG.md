@@ -85,6 +85,15 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   - In `.csv`, `.tsv` and `.txt` files, a value starting with `=`, `+`, `-`, `@`, a tab
     or a carriage return gets a leading `'`, unless it is a number. The `'` is removed
     again when the file is read. Switch this off with `escape_formulas = false`.
+- Excel client: a write keeps the permissions of the defect file. Every write replaces
+  the file with a new one, and that file used to get the default permissions of its
+  folder. A workbook only one group could read became readable to everyone, and the
+  testers could no longer save it.
+  - On Windows the ACL is kept.
+  - On Linux and macOS the mode bits are kept, and so are the owner and group where the
+    service may set them.
+  - If the defect file is a symlink, the file it points to is updated; the link is no
+    longer turned into a plain copy.
 
 ---
 

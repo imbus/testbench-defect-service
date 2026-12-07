@@ -226,7 +226,7 @@ class TestWriteDefectRowToExcel:
         original_bytes = defect_path.read_bytes()
 
         with (
-            patch(f"{_MODULE}.Path.replace", side_effect=PermissionError(13, "denied")),
+            patch(f"{_MODULE}.replace_keeping_security", side_effect=PermissionError(13, "denied")),
             pytest.raises(PermissionError),
         ):
             write_defect_row(sync_context, defect_path, config, 0, {"title": "Changed"})

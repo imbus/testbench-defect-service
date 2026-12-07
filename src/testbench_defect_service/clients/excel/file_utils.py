@@ -9,6 +9,7 @@ import openpyxl
 import pandas as pd
 
 from testbench_defect_service.clients.excel.config import ExcelDefectClientConfig
+from testbench_defect_service.clients.excel.file_security import replace_keeping_security
 from testbench_defect_service.clients.excel.utils import (
     _format_last_edited,
     boolean_udf_labels,
@@ -424,7 +425,10 @@ def _map_boolean_write_value(value: Any, true_value: str, false_value: str) -> s
 
 
 def _staging_path(defect_path: Path) -> Path:
-    return defect_path.with_name(defect_path.name + _STAGING_SUFFIX)
+    # Beside the file a symlink points to, not beside the link: the replace below must stay
+    # on one file system, and it replaces that file, not the link.
+    target = defect_path.resolve()
+    return target.with_name(target.name + _STAGING_SUFFIX)
 
 
 def _replace_defect_file(staged_path: Path, defect_path: Path) -> None:
@@ -432,9 +436,13 @@ def _replace_defect_file(staged_path: Path, defect_path: Path) -> None:
 
     Writing straight into the defect file left it truncated when the write failed half way.
     The replace also fails cleanly while the file is open in Excel, with the file untouched.
+
+    The file replaced is the one *defect_path* resolves to, so a symlink keeps pointing at the
+    updated file instead of being turned into a copy. The new file gets the permissions of the
+    old one (see `file_security`).
     """
     try:
-        staged_path.replace(defect_path)
+        replace_keeping_security(staged_path, defect_path.resolve())
     except OSError:
         staged_path.unlink(missing_ok=True)
         raise
