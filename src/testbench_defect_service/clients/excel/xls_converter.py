@@ -6,8 +6,8 @@ and formulas are all lost. Driving the installed Excel keeps the workbook intact
 cost of requiring Windows with Microsoft Excel -- which is why ``pywin32`` lives in the
 optional ``convert`` extra and is imported lazily.
 
-The conversion exists because :func:`..file_utils.write_defect_data_to_excel` refuses to
-write to a legacy ``.xls`` file and tells the user to convert it first.
+The conversion exists because :func:`..file_utils.write_defect_row` refuses to write to a
+legacy ``.xls`` file and tells the user to convert it first.
 """
 
 from collections.abc import Iterator

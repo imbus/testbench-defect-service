@@ -13,7 +13,7 @@ import questionary
 from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
     ProjectConfig,
-    UserDefiendAttributes,
+    UserDefinedAttributeConfig,
 )
 from testbench_defect_service.models.config import PhaseCommands
 from testbench_defect_service.utils import wizard
@@ -218,12 +218,12 @@ class TestUserDefinedAttributePrompt:
                 ("represents 'false'", "no"),
             ]
         ).install(monkeypatch)
-        result = wizard.prompt_model_fields(UserDefiendAttributes)
+        result = wizard.prompt_model_fields(UserDefinedAttributeConfig)
 
         assert script.kinds_for("Value type") == ["select"]
         assert result is not None
         assert result["type"] == "BOOLEAN"
-        UserDefiendAttributes.model_validate(result)
+        UserDefinedAttributeConfig.model_validate(result)
 
     def test_boolean_only_fields_are_skipped_for_string_attributes(self, monkeypatch):
         script = WizardScript(
@@ -233,7 +233,7 @@ class TestUserDefinedAttributePrompt:
                 ("Value type", "STRING"),
             ]
         ).install(monkeypatch)
-        result = wizard.prompt_model_fields(UserDefiendAttributes)
+        result = wizard.prompt_model_fields(UserDefinedAttributeConfig)
 
         assert result is not None
         assert "trueValue" not in result
@@ -250,7 +250,7 @@ class TestUserDefinedAttributePrompt:
                 ("represents 'false'", "no"),
             ]
         ).install(monkeypatch)
-        result = wizard.prompt_model_fields(UserDefiendAttributes)
+        result = wizard.prompt_model_fields(UserDefinedAttributeConfig)
 
         assert result is not None
         assert result["trueValue"] == "yes"

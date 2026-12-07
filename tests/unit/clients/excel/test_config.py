@@ -670,3 +670,47 @@ class TestLegacyTransitionsBetweenHyphenatedStates:
                     "status.transition1": "A-B-C",
                 },
             )
+
+
+@pytest.mark.unit
+class TestSettingsSharedByGlobalAndProject:
+    """A project overrides the same settings as the global config, under the same spellings
+    and with the same checks - both take them from one table."""
+
+    @pytest.mark.parametrize(
+        ("key", "value", "field", "expected"),
+        [
+            ("defect.id.prefix", "BUG-", "id_prefix", "BUG-"),
+            ("defect.lastedited.columnNo", "7", "lastedit_column_no", 7),
+            ("deleteMode", "remove", "delete_mode", "remove"),
+            ("readOnly", "true", "readonly", True),
+            ("bufferMaxSizeMiB", "5", "buffer_max_size_mib", 5.0),
+        ],
+    )
+    def test_a_legacy_spelling_works_in_both(
+        self, key: str, value: str, field: str, expected: object
+    ) -> None:
+        project = ProjectConfig.model_validate({key: value})
+        global_config = ExcelDefectClientConfig.model_validate(
+            {"excel_file_path": ".", "file_type": ".csv", key: value}
+        )
+
+        assert getattr(project, field) == expected
+        assert getattr(global_config, field) == expected
+
+    def test_a_project_normalizes_its_file_type(self) -> None:
+        assert ProjectConfig.model_validate({"fileType": "TSV"}).file_type == ".tsv"
+
+    def test_a_project_refuses_a_date_format_it_cannot_translate(self) -> None:
+        with pytest.raises(ValidationError, match="not supported"):
+            ProjectConfig.model_validate({"simpleDateFormat": "yyyy-MM-dd Z"})
+
+    def test_a_project_leaves_every_setting_unset_by_default(self) -> None:
+        """Unset keys fall through to the global config only while they stay None."""
+        assert ProjectConfig().model_dump(exclude_none=True) == {}
+
+    def test_both_describe_a_setting_the_same_way(self) -> None:
+        global_fields = ExcelDefectClientConfig.model_fields
+        for name, field in ProjectConfig.model_fields.items():
+            assert field.description, name
+            assert field.description == global_fields[name].description, name

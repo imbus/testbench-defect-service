@@ -245,8 +245,8 @@ The Excel client reads the legacy key names itself, so the whole file is convert
   [Sync hooks](clients/excel-client.md#sync-hooks).
 - **The trailing space of `defect.id.prefix`** is kept: `Bug ` stays `Bug `, so the defect
   after `Bug 0117` is created as `Bug 0118`.
-- **Keys without an equivalent are listed** at the end of the run — for the Excel wrapper's own
-  sample file that is `systemVersion` only. See
+- **Keys without an equivalent are listed** at the end of the run — the Excel wrapper's own
+  sample file has none. See
   [Entries that were not carried over](#entries-that-were-not-carried-over).
 - `excelFilePath` is resolved and written as an **absolute** path, relative to the directory
   `migrate` runs in. A relative path in the legacy file would otherwise be resolved against the

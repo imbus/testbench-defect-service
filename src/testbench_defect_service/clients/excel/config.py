@@ -1,5 +1,6 @@
 import re
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -479,7 +480,7 @@ class ControlFields(BaseModel):
         return self
 
 
-class UserDefiendAttributes(BaseModel):
+class UserDefinedAttributeConfig(BaseModel):
     name: str = Field(description="Name of the user-defined attribute")
     column: int = Field(description="Column number in the Excel file for this attribute")
     type: ValueType = Field(description="Value type of this attribute")
@@ -507,372 +508,219 @@ class UserDefiendAttributes(BaseModel):
         return value
 
 
-class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
+@dataclass(frozen=True)
+class _SettingSpec:
+    aliases: tuple[str, ...]
+    description: str | None
+    extra: dict[str, Any] | None = None
+
+
+#: Alias spellings and descriptions of every setting a project can override. The global config
+#: and `ProjectConfig` take them from here, so a legacy spelling added for one reaches the other.
+_SETTINGS: dict[str, _SettingSpec] = {
+    "readonly": _SettingSpec(("readOnly",), "Whether TestBench may not write to the defect file."),
+    "worksheet_name": _SettingSpec(
+        ("worksheetName",), "Name of the worksheet in the Excel file that holds the defects."
+    ),
+    "file_type": _SettingSpec(
+        ("fileType",),
+        "Type of the defect file: '.xlsx', '.xls', '.csv', '.tsv' or '.txt'. "
+        "'.xls' can only be read and needs readonly = true.",
+    ),
+    "simple_date_format": _SettingSpec(
+        ("simpleDateFormat",),
+        "Java SimpleDateFormat pattern of the dates in the file (e.g., 'yyyy-MM-dd').",
+    ),
+    "defects_data_header_line": _SettingSpec(
+        ("defects.header.line",),
+        "Line number in the Excel file where the table header is located.",
+    ),
+    "defects_data_starting_line": _SettingSpec(
+        ("defects.data.startingLine",),
+        "Line number in the Excel file where the defect data starts.",
+    ),
+    "separator": _SettingSpec(
+        (), "Character used to separate values in the file (e.g., ',', ';', '\\t')."
+    ),
+    "escape_formulas": _SettingSpec(
+        ("escapeFormulas",), _ESCAPE_FORMULAS_DESCRIPTION, {"skip_if_wizard": True}
+    ),
+    "delete_mode": _SettingSpec(
+        ("deleteMode",), _DELETE_MODE_DESCRIPTION, {"skip_if_wizard": True}
+    ),
+    "control_fields": _SettingSpec((), "List of control fields.", {"item_label": "Control Field"}),
+    "id_column_no": _SettingSpec(
+        ("defect.id.columnNo",), "Column number in the Excel file that contains the defect ID."
+    ),
+    "title_column_no": _SettingSpec(
+        ("defect.title.columnNo",),
+        "Column number in the Excel file that contains the defect title.",
+    ),
+    "references_column_no": _SettingSpec(
+        ("defect.references.columnNo",),
+        "Column number in the Excel file that contains the defect references.",
+    ),
+    "discoverer_column_no": _SettingSpec(
+        ("defect.discoverer.columnNo",),
+        "Column number in the Excel file that contains the defect discoverer.",
+    ),
+    "lastedit_column_no": _SettingSpec(
+        # The second spelling shipped in the DMProxy connector's own `.properties` files.
+        ("defect.lastedit.columnNo", "defect.lastedited.columnNo"),
+        "Column number in the Excel file that contains the defect last edit.",
+    ),
+    "description_column_no": _SettingSpec(
+        ("defect.description.columnNo",),
+        "Column number in the Excel file that contains the defect description.",
+    ),
+    "references_separator": _SettingSpec(
+        ("defect.references.separator",),
+        "Character used to separate multiple references in the references column.",
+    ),
+    "attributes": _SettingSpec((), "Fields from Excel to display in the extended defect view."),
+    "id_prefix": _SettingSpec(("defect.id.prefix",), "Prefix used for defect IDs."),
+    "defect_id_starting_value": _SettingSpec(
+        ("defect.id.startingValue",), "Starting value for defect IDs."
+    ),
+    "defect_id_digit_numbers": _SettingSpec(
+        ("defect.id.digitNumber",), "Number of digits for defect IDs."
+    ),
+    "transitions": _SettingSpec(
+        (),
+        "Deprecated state transitions, kept for legacy configurations. "
+        "Configure transitions on the 'status' control field instead.",
+        {"skip_if_wizard": True},
+    ),
+    "udfs": _SettingSpec(
+        (),
+        "List of user-defined attributes for defects.",
+        {"item_label": "User-Defined Attribute"},
+    ),
+    "commands": _SettingSpec((), "Sync hook scripts (run before and after a sync)"),
+    "buffer_cleanup_interval_minutes": _SettingSpec(
+        ("bufferCleanupIntervalMinutes",), "Interval in minutes for cleaning up the buffer."
+    ),
+    "buffer_max_age_minutes": _SettingSpec(
+        ("bufferMaxAgeMinutes",), "Maximum age in minutes of a buffered file."
+    ),
+    "buffer_max_size_mib": _SettingSpec(
+        ("bufferMaxSizeMiB",), "Maximum size in MiB of the buffer."
+    ),
+}
+
+
+def _setting(name: str, default: Any = None, **kwargs: Any) -> Any:
+    """The `Field` of setting *name*, with the aliases and description from `_SETTINGS`."""
+    spec = _SETTINGS[name]
+    if spec.aliases:
+        kwargs["validation_alias"] = AliasChoices(name, *spec.aliases)
+    if spec.extra:
+        kwargs["json_schema_extra"] = spec.extra
+    if "default_factory" not in kwargs:
+        kwargs["default"] = default
+    return Field(description=spec.description, **kwargs)
+
+
+class _ExcelSettings(BaseModel, LegacyExcelConfigMixin):
+    """What the global config and a project override share: parsing and checks."""
+
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    readonly: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("readonly", "readOnly"),
-        description="Whether TestBench may not write to this project's defect file.",
-    )
-    worksheet_name: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("worksheet_name", "worksheetName"),
-        description="Name of the worksheet in the Excel file that contains the defects data.",
-    )
-    file_type: FileType | None = Field(
-        default=None,
-        validation_alias=AliasChoices("file_type", "fileType"),
-        description=(
-            "Type of the defect file: '.xlsx', '.xls', '.csv', '.tsv' or '.txt'. "
-            "'.xls' can only be read and needs readonly = true."
-        ),
-    )
-    simple_date_format: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("simple_date_format", "simpleDateFormat"),
-        description="Date format used in the Excel file (e.g., 'yyyy-MM-dd').",
-    )
-
-    @field_validator("file_type", mode="before")
+    @field_validator("file_type", mode="before", check_fields=False)
     @classmethod
     def _normalize_file_type_field(cls, value: Any) -> str | None:
         return normalize_file_type(value)
 
-    @field_validator("simple_date_format")
+    @field_validator("simple_date_format", check_fields=False)
     @classmethod
     def _check_simple_date_format(cls, value: str | None) -> str | None:
         return check_date_format(value)
 
-    defects_data_header_line: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("defects_data_header_line", "defects.header.line"),
-        description="Line number in the Excel file where the table header is located.",
-    )
-    defects_data_starting_line: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "defects_data_starting_line",
-            "defects.data.startingLine",
-        ),
-        description="Line number in the Excel file where the defects data starts.",
-    )
 
-    separator: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("separator", "separator"),
-        description="Character used to separate values in the file (e.g., ',', ';', '\\t').",
-    )
-    escape_formulas: bool | None = Field(
-        default=None,
-        validation_alias=AliasChoices("escape_formulas", "escapeFormulas"),
-        description=_ESCAPE_FORMULAS_DESCRIPTION,
-        json_schema_extra={"skip_if_wizard": True},
-    )
-    delete_mode: DeleteMode | None = Field(
-        default=None,
-        validation_alias=AliasChoices("delete_mode", "deleteMode"),
-        description=_DELETE_MODE_DESCRIPTION,
-        json_schema_extra={"skip_if_wizard": True},
-    )
-    control_fields: list[ControlFields] | None = Field(
-        default=None,
-        description="List of control fields for this project.",
-        json_schema_extra={"item_label": "Control Field"},
-    )
+class ProjectConfig(_ExcelSettings):
+    """Overrides for one project. Every field defaults to None: a key left unset falls through
+    to the global config (see `ExcelDefectClient._get_effective_config`)."""
 
-    id_column_no: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("id_column_no", "defect.id.columnNo"),
-        description="Column number in the Excel file that contains the defect ID.",
-    )
-    title_column_no: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("title_column_no", "defect.title.columnNo"),
-        description="Column number in the Excel file that contains the defect title.",
-    )
-    references_column_no: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("references_column_no", "defect.references.columnNo"),
-        description="Column number in the Excel file that contains the defect references.",
-    )
-    discoverer_column_no: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("discoverer_column_no", "defect.discoverer.columnNo"),
-        description="Column number in the Excel file that contains the defect discoverer.",
-    )
-    lastedit_column_no: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "lastedit_column_no",
-            "defect.lastedit.columnNo",
-            # Spelling shipped in the DMProxy connector's own `.properties` files.
-            "defect.lastedited.columnNo",
-        ),
-        description="Column number in the Excel file that contains the defect last edit.",
-    )
-    description_column_no: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices("description_column_no", "defect.description.columnNo"),
-        description="Column number in the Excel file that contains the defect description.",
-    )
-
-    references_separator: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "references_separator",
-            "defect.references.separator",
-        ),
-        description="Character used to separate multiple references in the references column.",
-    )
-    attributes: list[str] | None = Field(default=None, description="Attributes for this project")
-    id_prefix: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("id_prefix", "defect.id.prefix"),
-        description="Prefix used for defect IDs in this project.",
-    )
-    defect_id_starting_value: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "defect_id_starting_value",
-            "defect.id.startingValue",
-        ),
-        description="Starting value for defect IDs in this project.",
-    )
-    defect_id_digit_numbers: int | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "defect_id_digit_numbers",
-            "defect.id.digitNumber",
-        ),
-        description="Number of digits for defect IDs in this project.",
-    )
-
-    transitions: list[Transition] | None = Field(
-        default=None,
-        description=(
-            "Deprecated project-level state transitions, kept for legacy configurations. "
-            "Configure transitions on the 'status' control field instead."
-        ),
-        json_schema_extra={"skip_if_wizard": True},
-    )
-    udfs: list[UserDefiendAttributes] | None = Field(
-        default=None,
-        description="List of user-defined attributes for defects in this project.",
-        json_schema_extra={"item_label": "User-Defined Attribute"},
-    )
-
-    commands: PhaseCommands | None = Field(
-        default=None, description="Sync hook scripts for this project"
-    )
-
-    buffer_cleanup_interval_minutes: float | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "buffer_cleanup_interval_minutes",
-            "bufferCleanupIntervalMinutes",
-        ),
-        description="Interval in minutes for cleaning up the buffer for this project.",
-    )
-    buffer_max_age_minutes: float | None = Field(
-        default=None,
-        validation_alias=AliasChoices("buffer_max_age_minutes", "bufferMaxAgeMinutes"),
-        description="Maximum age in minutes for the buffer for this project.",
-    )
-    buffer_max_size_mib: float | None = Field(
-        default=None,
-        validation_alias=AliasChoices("buffer_max_size_mib", "bufferMaxSizeMiB"),
-        description="Maximum size in MiB for the buffer for this project.",
-    )
+    readonly: bool | None = _setting("readonly")
+    worksheet_name: str | None = _setting("worksheet_name")
+    file_type: FileType | None = _setting("file_type")
+    simple_date_format: str | None = _setting("simple_date_format")
+    defects_data_header_line: int | None = _setting("defects_data_header_line")
+    defects_data_starting_line: int | None = _setting("defects_data_starting_line")
+    separator: str | None = _setting("separator")
+    escape_formulas: bool | None = _setting("escape_formulas")
+    delete_mode: DeleteMode | None = _setting("delete_mode")
+    control_fields: list[ControlFields] | None = _setting("control_fields")
+    id_column_no: int | None = _setting("id_column_no")
+    title_column_no: int | None = _setting("title_column_no")
+    references_column_no: int | None = _setting("references_column_no")
+    discoverer_column_no: int | None = _setting("discoverer_column_no")
+    lastedit_column_no: int | None = _setting("lastedit_column_no")
+    description_column_no: int | None = _setting("description_column_no")
+    references_separator: str | None = _setting("references_separator")
+    attributes: list[str] | None = _setting("attributes")
+    id_prefix: str | None = _setting("id_prefix")
+    defect_id_starting_value: str | None = _setting("defect_id_starting_value")
+    defect_id_digit_numbers: int | None = _setting("defect_id_digit_numbers")
+    transitions: list[Transition] | None = _setting("transitions")
+    udfs: list[UserDefinedAttributeConfig] | None = _setting("udfs")
+    commands: PhaseCommands | None = _setting("commands")
+    buffer_cleanup_interval_minutes: float | None = _setting("buffer_cleanup_interval_minutes")
+    buffer_max_age_minutes: float | None = _setting("buffer_max_age_minutes")
+    buffer_max_size_mib: float | None = _setting("buffer_max_size_mib")
 
 
-class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
+class ExcelDefectClientConfig(_ExcelSettings):
     system_name: str = Field(
         default="DefectService",
         validation_alias=AliasChoices("system_name", "systemName"),
         description="Name of the defect management system.",
     )
-    readonly: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("readonly", "readOnly"),
-        description="Indicates if the Excel file is read-only.",
+    system_version: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("system_version", "systemVersion"),
+        description="Version of the defect management system, shown after its name.",
+        json_schema_extra={"skip_if_wizard": True},
     )
+    readonly: bool = _setting("readonly", False)
     excel_file_path: Path = Field(
         validation_alias=AliasChoices("excel_file_path", "excelFilePath"),
         description="Path to the Excel file containing defect data.",
         json_schema_extra={"path_type": "file"},
     )
-    worksheet_name: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("worksheet_name", "worksheetName"),
-        description="Name of the worksheet in the Excel file.",
+    worksheet_name: str | None = _setting("worksheet_name")
+    file_type: FileType | None = _setting("file_type")
+    simple_date_format: str | None = _setting("simple_date_format")
+    defects_data_header_line: int = _setting("defects_data_header_line", 1)
+    defects_data_starting_line: int = _setting("defects_data_starting_line", 2)
+    separator: str | None = _setting("separator")
+    escape_formulas: bool = _setting("escape_formulas", True)
+    delete_mode: DeleteMode = _setting("delete_mode", "clear")
+    control_fields: list[ControlFields] = _setting("control_fields", default_factory=list)
+    id_column_no: int = _setting("id_column_no", 1)
+    title_column_no: int = _setting("title_column_no", 2)
+    references_column_no: int = _setting("references_column_no", 3)
+    discoverer_column_no: int = _setting("discoverer_column_no", 4)
+    lastedit_column_no: int = _setting("lastedit_column_no", 5)
+    description_column_no: int = _setting("description_column_no", 6)
+    references_separator: str = _setting("references_separator", ",")
+    id_prefix: str = _setting("id_prefix", "BUG")
+    defect_id_starting_value: str = _setting("defect_id_starting_value", "1")
+    defect_id_digit_numbers: int = _setting("defect_id_digit_numbers", 4)
+    attributes: list[str] = _setting(
+        "attributes", default_factory=lambda: ["title", "status", "isOpen"]
     )
-
-    file_type: FileType | None = Field(
-        default=None,
-        validation_alias=AliasChoices("file_type", "fileType"),
-        description=(
-            "Type of the defect file: '.xlsx', '.xls', '.csv', '.tsv' or '.txt'. "
-            "'.xls' can only be read and needs readonly = true."
-        ),
-    )
-    simple_date_format: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("simple_date_format", "simpleDateFormat"),
-        description="Date format used in the Excel file (e.g., 'yyyy-MM-dd').",
-    )
-
-    @field_validator("file_type", mode="before")
-    @classmethod
-    def _normalize_file_type_field(cls, value: Any) -> str | None:
-        return normalize_file_type(value)
-
-    @field_validator("simple_date_format")
-    @classmethod
-    def _check_simple_date_format(cls, value: str | None) -> str | None:
-        return check_date_format(value)
-
-    defects_data_header_line: int = Field(
-        default=1,
-        validation_alias=AliasChoices("defects_data_header_line", "defects.header.line"),
-        description="Line number in the Excel file where the table header is located.",
-    )
-    defects_data_starting_line: int = Field(
-        default=2,
-        validation_alias=AliasChoices(
-            "defects_data_starting_line",
-            "defects.data.startingLine",
-        ),
-        description="Line number in the Excel file where the defect data starts.",
-    )
-
-    separator: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("separator", "separator"),
-        description="Separator used in the file.",
-    )
-    escape_formulas: bool = Field(
-        default=True,
-        validation_alias=AliasChoices("escape_formulas", "escapeFormulas"),
-        description=_ESCAPE_FORMULAS_DESCRIPTION,
-        json_schema_extra={"skip_if_wizard": True},
-    )
-    delete_mode: DeleteMode = Field(
-        default="clear",
-        validation_alias=AliasChoices("delete_mode", "deleteMode"),
-        description=_DELETE_MODE_DESCRIPTION,
-        json_schema_extra={"skip_if_wizard": True},
-    )
-    control_fields: list[ControlFields] = Field(
-        default_factory=list,
-        description="List of control fields.",
-        json_schema_extra={"item_label": "Control Field"},
-    )
-
-    id_column_no: int = Field(
-        default=1,
-        validation_alias=AliasChoices("id_column_no", "defect.id.columnNo"),
-        description="Column number in the Excel file that contains the defect ID.",
-    )
-    title_column_no: int = Field(
-        default=2,
-        validation_alias=AliasChoices("title_column_no", "defect.title.columnNo"),
-        description="Column number in the Excel file that contains the defect title.",
-    )
-    references_column_no: int = Field(
-        default=3,
-        validation_alias=AliasChoices("references_column_no", "defect.references.columnNo"),
-        description="Column number in the Excel file that contains the defect references.",
-    )
-    discoverer_column_no: int = Field(
-        default=4,
-        validation_alias=AliasChoices("discoverer_column_no", "defect.discoverer.columnNo"),
-        description="Column number in the Excel file that contains the defect discoverer.",
-    )
-    lastedit_column_no: int = Field(
-        default=5,
-        validation_alias=AliasChoices(
-            "lastedit_column_no",
-            "defect.lastedit.columnNo",
-            # Spelling shipped in the DMProxy connector's own `.properties` files.
-            "defect.lastedited.columnNo",
-        ),
-        description="Column number in the Excel file that contains the defect last edit.",
-    )
-    description_column_no: int = Field(
-        default=6,
-        validation_alias=AliasChoices("description_column_no", "defect.description.columnNo"),
-        description="Column number in the Excel file that contains the defect description.",
-    )
-
-    references_separator: str = Field(
-        default=",",
-        validation_alias=AliasChoices(
-            "references_separator",
-            "defect.references.separator",
-        ),
-        description="Character used to separate multiple references in the references column.",
-    )
-    id_prefix: str = Field(
-        default="BUG",
-        validation_alias=AliasChoices("id_prefix", "defect.id.prefix"),
-        description="Prefix used for defect IDs in this project.",
-    )
-    defect_id_starting_value: str = Field(
-        default="1",
-        validation_alias=AliasChoices("defect_id_starting_value", "defect.id.startingValue"),
-        description="Starting value for defect IDs in this project.",
-    )
-    defect_id_digit_numbers: int = Field(
-        default=4,
-        validation_alias=AliasChoices("defect_id_digit_numbers", "defect.id.digitNumber"),
-        description="Number of digits for defect IDs in this project.",
-    )
-
-    attributes: list[str] = Field(
-        default_factory=lambda: ["title", "status", "isOpen"],
-        description="Fields from Excel to display in the extended defect view.",
-    )
-
-    transitions: list[Transition] = Field(
-        default_factory=list,
-        description=(
-            "Deprecated top-level state transitions, kept for legacy configurations. "
-            "Configure transitions on the 'status' control field instead."
-        ),
-        json_schema_extra={"skip_if_wizard": True},
-    )
-    udfs: list[UserDefiendAttributes] = Field(
-        default_factory=list,
-        description="List of user-defined attributes for defects.",
-        json_schema_extra={"item_label": "User-Defined Attribute"},
-    )
-    commands: PhaseCommands | None = Field(
-        default=None, description="Sync hook scripts (run before and after a sync)"
-    )
+    transitions: list[Transition] = _setting("transitions", default_factory=list)
+    udfs: list[UserDefinedAttributeConfig] = _setting("udfs", default_factory=list)
+    commands: PhaseCommands | None = _setting("commands")
     projects: dict[str, ProjectConfig] = Field(
         default_factory=dict,
         description="Dictionary of project configurations, keyed by project name.",
         json_schema_extra={"item_label": "Project", "key_label": "Project name"},
     )
-
-    buffer_cleanup_interval_minutes: float = Field(
-        default=1.0,
-        validation_alias=AliasChoices(
-            "buffer_cleanup_interval_minutes",
-            "bufferCleanupIntervalMinutes",
-        ),
-    )
-    buffer_max_age_minutes: float = Field(
-        default=1440.0,
-        validation_alias=AliasChoices("buffer_max_age_minutes", "bufferMaxAgeMinutes"),
-    )
-    buffer_max_size_mib: float = Field(
-        default=1024.0,
-        validation_alias=AliasChoices("buffer_max_size_mib", "bufferMaxSizeMiB"),
-    )
+    buffer_cleanup_interval_minutes: float = _setting("buffer_cleanup_interval_minutes", 1.0)
+    buffer_max_age_minutes: float = _setting("buffer_max_age_minutes", 1440.0)
+    buffer_max_size_mib: float = _setting("buffer_max_size_mib", 1024.0)
 
     @property
     def explicit_readonly(self) -> bool | None:

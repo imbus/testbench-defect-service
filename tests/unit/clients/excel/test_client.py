@@ -1,3 +1,4 @@
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,8 +14,9 @@ from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
     ProjectConfig,
     Transition,
-    UserDefiendAttributes,
+    UserDefinedAttributeConfig,
 )
+from testbench_defect_service.clients.excel.utils import _SHEET_ROW_LIMITS, row_limit_problem
 from testbench_defect_service.clients.utils import HookResult
 from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.models.config import PhaseCommands, SyncCommandConfig
@@ -1135,17 +1137,17 @@ class TestProjectPropertiesFileOverride:
 
         run.assert_not_called()
 
-    def test_a_file_override_reaches_get_config_value(
+    def test_a_file_override_reaches_the_file_lookup(
         self,
         config: ExcelDefectClientConfig,
         excel_project_path: Path,
     ) -> None:
-        """`_get_config_value` read `config.projects` directly and bypassed the file entirely."""
+        """The lookup read `config.projects` directly and bypassed the file entirely."""
         (excel_project_path / "demo" / "defects.tsv").write_text("id\n", encoding="utf-8")
         self._write_properties(excel_project_path, "demo", "fileType=tsv\n")
         client = ExcelDefectClient(config)
 
-        assert client._get_config_value("file_type", "demo") == ".tsv"
+        assert client._get_effective_config("demo").file_type == ".tsv"
         assert client._get_file_path("demo").name == "defects.tsv"
 
 
@@ -1632,7 +1634,7 @@ class TestBooleanAttributeWithUnknownCell:
             encoding="utf-8",
         )
         syncable_config.udfs = [
-            UserDefiendAttributes(
+            UserDefinedAttributeConfig(
                 name="isOpen", column=10, type=ValueType.BOOLEAN, trueValue="yes", falseValue="no"
             )
         ]
@@ -1759,7 +1761,7 @@ class TestUserDefinedFieldUpdate:
             encoding="utf-8",
         )
         syncable_config.udfs = [
-            UserDefiendAttributes(name="note", column=10, type=ValueType.STRING)
+            UserDefinedAttributeConfig(name="note", column=10, type=ValueType.STRING)
         ]
         return syncable_config
 
@@ -1818,8 +1820,8 @@ class TestNumericCellsInWorkbooks:
         workbook.save(project_path / "defects.xlsx")
         syncable_config.file_type = ".xlsx"
         syncable_config.udfs = [
-            UserDefiendAttributes(name="effort", column=10, type=ValueType.STRING),
-            UserDefiendAttributes(name="note", column=11, type=ValueType.STRING),
+            UserDefinedAttributeConfig(name="effort", column=10, type=ValueType.STRING),
+            UserDefinedAttributeConfig(name="note", column=11, type=ValueType.STRING),
         ]
         return syncable_config
 
@@ -2090,7 +2092,7 @@ class TestUserDefinedFieldsTestBenchSends:
             encoding="utf-8",
         )
         syncable_config.udfs = [
-            UserDefiendAttributes(name="note", column=10, type=ValueType.STRING, required=True)
+            UserDefinedAttributeConfig(name="note", column=10, type=ValueType.STRING, required=True)
         ]
         return syncable_config
 
@@ -2350,3 +2352,91 @@ def test_an_update_keeps_a_long_title_testbench_could_only_hold_shortened(
 
     assert protocol.successes
     assert long_title in path.read_text("utf-8")
+
+
+@pytest.mark.unit
+class TestSystemDescription:
+    def test_name_and_version_as_the_legacy_connector_showed_them(
+        self, syncable_config: ExcelDefectClientConfig
+    ):
+        syncable_config.system_name = "Excel"
+        syncable_config.system_version = "1.0"
+
+        settings = ExcelDefectClient(syncable_config).get_settings()
+
+        assert settings.description == "Excel - 1.0"
+
+    def test_without_a_version_the_fixed_description(
+        self, syncable_config: ExcelDefectClientConfig
+    ):
+        assert ExcelDefectClient(syncable_config).get_settings().description == (
+            "Excel Defect Manager"
+        )
+
+
+@pytest.mark.unit
+class TestWorksheetRowLimit:
+    @pytest.mark.parametrize(
+        ("file_type", "row", "full", "nearly_full"),
+        [
+            (".xlsx", 1_048_577, True, False),
+            (".xlsx", 1_048_576, False, True),
+            (".xlsx", 1_048_540, False, False),
+            (".xls", 65_501, False, True),
+            (".csv", 5_000_000, False, False),
+        ],
+    )
+    def test_full_and_nearly_full(self, file_type: str, row: int, full: bool, nearly_full: bool):
+        error, warning = row_limit_problem(file_type, row)
+
+        assert (error is not None, warning is not None) == (full, nearly_full)
+
+    def test_a_create_past_the_last_row_is_refused(
+        self,
+        syncable_config: ExcelDefectClientConfig,
+        sync_context: SyncContext,
+        defect: Defect,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setitem(_SHEET_ROW_LIMITS, ".csv", 2)
+        path: Path = syncable_config.excel_file_path / "demo" / "defects.csv"
+        before = path.read_text("utf-8")
+
+        result = ExcelDefectClient(syncable_config).create_defect("demo", defect, sync_context)
+
+        assert result.value is None
+        assert result.protocol.generalErrors
+        assert "full" in (result.protocol.generalErrors[0].message or "")
+        assert path.read_text("utf-8") == before
+
+
+@pytest.mark.unit
+class TestProjectFoldersOnOffer:
+    """As the legacy connector did, a folder the service cannot use is not offered."""
+
+    def _deny_writes_to(self, monkeypatch: pytest.MonkeyPatch, denied: str) -> None:
+        real_access = os.access
+
+        def access(path, mode, *args, **kwargs):
+            if Path(path).name == denied and mode & os.W_OK:
+                return False
+            return real_access(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr("testbench_defect_service.clients.excel.client.os.access", access)
+
+    def test_a_folder_without_write_access_is_left_out(
+        self, syncable_config: ExcelDefectClientConfig, monkeypatch: pytest.MonkeyPatch
+    ):
+        (syncable_config.excel_file_path / "locked").mkdir()
+        self._deny_writes_to(monkeypatch, "locked")
+
+        assert ExcelDefectClient(syncable_config).get_projects() == ["demo"]
+
+    def test_a_read_only_client_needs_no_write_access(
+        self, syncable_config: ExcelDefectClientConfig, monkeypatch: pytest.MonkeyPatch
+    ):
+        (syncable_config.excel_file_path / "locked").mkdir()
+        self._deny_writes_to(monkeypatch, "locked")
+        syncable_config.readonly = True
+
+        assert ExcelDefectClient(syncable_config).get_projects() == ["demo", "locked"]

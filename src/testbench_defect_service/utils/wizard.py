@@ -227,7 +227,7 @@ def get_field_default(field_info: FieldInfo) -> Any:
     return None
 
 
-def should_skip_field(  # noqa
+def should_skip_field(  # noqa: PLR0913
     field_name: str,
     field_info: FieldInfo,
     config_dict: dict[str, Any],
@@ -975,7 +975,7 @@ def prompt_password_field(description: str, default: Any) -> Any:
     return questionary.password(f"{description}:", default=default if default else "").ask()
 
 
-def prompt_single_field(  # noqa
+def prompt_single_field(  # noqa: C901, PLR0912, PLR0913
     field_name: str,
     field_info: FieldInfo,
     field_value: Any,

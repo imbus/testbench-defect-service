@@ -871,8 +871,7 @@ class TestLegacyExcelConnectorParity:
         assert "not carried over" not in capsys.readouterr().out
 
     def test_the_original_sample_file_converts_without_a_lost_setting(self, capsys) -> None:
-        """The keys of the `ExcelWrapper.properties` the connector shipped, minus the one
-        setting with no equivalent here."""
+        """The keys of the `ExcelWrapper.properties` the connector shipped."""
         properties = {
             **_EXCEL_PROPERTIES,
             "controlFields": "status,priority,class",
@@ -905,8 +904,8 @@ class TestLegacyExcelConnectorParity:
         ]
         assert client_config["lastedit_column_no"] == 7
         assert client_config["id_prefix"] == "Bug "
-        assert "1 legacy setting(s) were NOT carried over" in output
-        assert "systemVersion" in output
+        assert client_config["system_version"] == "1.0"
+        assert "NOT carried over" not in output
 
 
 def _answer_select(answer: Any):
