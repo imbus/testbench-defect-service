@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 
 import openpyxl
 import pandas as pd
+from openpyxl.cell.cell import MergedCell
 
 from testbench_defect_service.clients.excel.config import ExcelDefectClientConfig
 from testbench_defect_service.clients.excel.file_security import replace_keeping_security
@@ -344,11 +345,13 @@ def delete_defect_row(
     config: ExcelDefectClientConfig,
     row_position: int,
 ) -> None:
-    """Remove the data row at *row_position* (0 = first data row), closing the gap.
+    """Delete the defect in the data row at *row_position* (0 = first data row).
 
     The whole row goes, not only the columns the client maps: cells in columns it does not
-    know about belong to the defect just as much, and leaving them behind would hand them to
-    whichever defect moves up into that row.
+    know about belong to the defect just as much. A delimited file loses the row. A workbook
+    loses it only with `delete_mode = "remove"`; by default its cells are emptied and the row
+    stays, because openpyxl moves the rows below up without adjusting formulas, merged cells
+    or anything else that refers to them - the legacy connector never deleted at all.
 
     Raises:
         ValueError: When the file format cannot be written.
@@ -359,7 +362,10 @@ def delete_defect_row(
         _delete_row_from_delimited(defect_path, config, row_position)
     elif suffix in _EXCEL_SUFFIXES:
         _reject_legacy_xls(defect_path)
-        _delete_row_from_excel(defect_path, config, row_position)
+        if config.delete_mode == "remove":
+            _delete_row_from_excel(defect_path, config, row_position)
+        else:
+            _clear_row_in_excel(defect_path, config, row_position)
     else:
         raise ValueError(f"Unsupported file format for writing: '{defect_path.suffix}'.")
 
@@ -551,6 +557,26 @@ def _as_number_like(value: Any, reference: Any) -> Any:
     if _PLAIN_NUMBER.fullmatch(text):
         return float(text)
     return value
+
+
+def _clear_row_in_excel(
+    defect_path: Path,
+    config: ExcelDefectClientConfig,
+    row_position: int,
+) -> None:
+    sheet_name = resolve_visible_sheet_name(defect_path, config)
+    file_row = config.defects_data_starting_line + row_position
+    logger.debug("Clearing defect row %d in '%s' on sheet '%s'", file_row, defect_path, sheet_name)
+
+    workbook = _open_workbook_for_writing(defect_path)
+    try:
+        for cell in workbook[sheet_name][file_row]:
+            # A cell covered by a merged range holds no value of its own and cannot take one.
+            if not isinstance(cell, MergedCell):
+                cell.value = None
+        _save_workbook(workbook, defect_path)
+    finally:
+        workbook.close()
 
 
 def _delete_row_from_excel(

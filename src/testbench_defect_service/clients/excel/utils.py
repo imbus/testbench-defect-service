@@ -15,13 +15,16 @@ from testbench_defect_service.clients.excel.config import (
     UserDefiendAttributes,
     control_field_names_match,
 )
+from testbench_defect_service.clients.excel.date_format import parse_date_pattern
 from testbench_defect_service.log import logger
 from testbench_defect_service.models.defects import (
+    MAX_STR_LENGTH,
     Defect,
     Protocol,
     ProtocolCode,
     SyncContext,
     ValueType,
+    max_length_255,
 )
 
 
@@ -470,6 +473,23 @@ def defect_row_values(
     return values
 
 
+# The fields the defect model cuts to `MAX_STR_LENGTH` on their way to TestBench.
+_SHORTENED_FIELDS = ("title", "reporter", "status", "classification", "priority")
+
+
+def keep_shortened_cells(values: dict[str, Any], current_row: pd.Series) -> None:
+    """Leave a long cell alone when TestBench only sends back the shortened form of it.
+
+    TestBench holds at most 255 characters of these fields, so a longer cell reaches it cut to
+    252 plus `...`. An update sends that back; writing it would cut the text in the file too,
+    although nobody changed it.
+    """
+    for field in _SHORTENED_FIELDS:
+        current = row_value(current_row, field)
+        if len(current) > MAX_STR_LENGTH and values.get(field) == max_length_255(current):
+            values.pop(field)
+
+
 def _cell_for_optional_field(value: str | None) -> str:
     """Render an optional defect field as the cell it belongs in.
 
@@ -540,7 +560,7 @@ def to_excel_number_format(simple_date_format: str | None) -> str:
     """Translate the configured date pattern into the number format of an Excel date cell."""
     if not simple_date_format:
         return "yyyy-mm-dd hh:mm:ss"
-    return simple_date_format.replace("MM", "mm").replace("HH", "hh")
+    return parse_date_pattern(simple_date_format).excel
 
 
 def _format_last_edited(
@@ -549,29 +569,16 @@ def _format_last_edited(
 ) -> str:
     if value is None:
         return ""
-    format_string = to_python_datetime_format(config.simple_date_format)
-    if format_string:
-        return to_local_wall_time(value).strftime(format_string)
+    if config.simple_date_format:
+        return parse_date_pattern(config.simple_date_format).format(to_local_wall_time(value))
     return value.isoformat()
 
 
 def to_python_datetime_format(simple_date_format: str | None) -> str | None:
+    """The `strptime` pattern for a `SimpleDateFormat` pattern, translated token by token."""
     if not simple_date_format:
         return None
-
-    python_format = simple_date_format
-    python_format = python_format.replace("yyyy", "%Y")
-    python_format = python_format.replace("yy", "%y")
-    python_format = python_format.replace("dd", "%d")
-    python_format = python_format.replace("HH", "%H")
-    python_format = python_format.replace("hh", "%I")
-    python_format = python_format.replace("ss", "%S")
-    python_format = python_format.replace("MM", "%m")
-    if "HH" in simple_date_format or "hh" in simple_date_format:
-        python_format = python_format.replace("mm", "%M")
-    else:
-        python_format = python_format.replace("mm", "%m")
-    return python_format
+    return parse_date_pattern(simple_date_format).strptime
 
 
 def row_value(row: pd.Series, field_name: str) -> str:

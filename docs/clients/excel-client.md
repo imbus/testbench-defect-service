@@ -138,6 +138,7 @@ values        = ["open", "in_progress", "closed"]
 | `worksheet_name`  | String | Worksheet to read. Ignored for delimited files. When omitted — or when the sheet is missing or hidden — the first**visible** sheet is used and a warning is reported. | No                     | first visible sheet |
 | `separator`       | String | Single character separating values in`.csv` / `.txt` files. `.tsv` always uses a tab.                                                                                   | For`.csv` / `.txt` | —                  |
 | `escape_formulas` | Boolean | In `.csv` / `.tsv` / `.txt` files, write a value that Excel would run as a formula with a leading `'`. See [Formula injection](#formula-injection). | No | `true` |
+| `delete_mode` | String | How a delete changes an `.xlsx` workbook: `"clear"` empties the defect's row, `"remove"` takes the row out. Delimited files always lose the row. See [Writing behavior](#writing-behavior). Legacy spelling `deleteMode`. | No | `"clear"` |
 
 :::warning
 `file_type` has no usable default. If it is not set, every project lookup fails with `No file_type configured for project '<name>'`.
@@ -167,7 +168,7 @@ values        = ["open", "in_progress", "closed"]
 
 The `id` column is mandatory: if the configured column number lies outside the file, the import fails. Missing optional columns produce a warning and the field stays empty.
 
-An empty row — one where every configured column is blank — is skipped during import and reported as a single warning per synchronization. Empty rows are kept in the file: they are not removed when defects are created, updated or deleted. In `.csv`, `.tsv` and `.txt` files this includes a completely blank line.
+An empty row — one where every configured column is blank — is skipped during import and reported as a single warning per synchronization. In an `.xlsx` workbook with `delete_mode = "clear"` it is not reported, because that is what a delete leaves behind. Empty rows are kept in the file: they are not removed when defects are created, updated or deleted. In `.csv`, `.tsv` and `.txt` files this includes a completely blank line.
 
 `defects_data_header_line` and `defects_data_starting_line` are line numbers as Excel or a text editor shows them, so blank lines count. In a file whose header is on line 1, whose line 2 is blank and whose data starts on line 3, set `defects_data_starting_line = 3`.
 
@@ -330,16 +331,23 @@ When TestBench sends an attribute without a value, the cell is left as it is; an
 
 ## Date handling
 
-`simple_date_format` uses Java `SimpleDateFormat` patterns, which are translated to Python `strftime` patterns:
+`simple_date_format` uses Java `SimpleDateFormat` patterns, as the legacy connector did. The pattern is translated letter group by letter group, and the same translation is used to read text dates, to write the last-edited value and as the display format of an `.xlsx` date cell:
 
-| Pattern           | Meaning                                         | Example           |
-| ----------------- | ----------------------------------------------- | ----------------- |
-| `yyyy` / `yy` | Year                                            | `2026` / `26` |
-| `MM`            | Month                                           | `08`            |
-| `dd`            | Day                                             | `03`            |
-| `HH` / `hh`   | Hour (24 h / 12 h)                              | `14` / `02`   |
-| `mm`            | Minute (only when the pattern contains an hour) | `05`            |
-| `ss`            | Second                                          | `09`            |
+| Pattern                   | Meaning                                                    | Example                       |
+| ------------------------- | ---------------------------------------------------------- | ----------------------------- |
+| `yyyy` / `yy`             | Year                                                       | `2026` / `26`                 |
+| `MM` / `M`                | Month as a number, padded / not padded                     | `08` / `8`                    |
+| `MMM` / `MMMM`            | Month name, short / full                                   | `Aug` / `August`              |
+| `dd` / `d`                | Day                                                        | `03` / `3`                    |
+| `EEE` / `EEEE`            | Weekday, short / full                                      | `Mon` / `Monday`              |
+| `HH` / `hh`               | Hour (24 h / 12 h)                                         | `14` / `02`                   |
+| `a`                       | AM / PM, for `hh`                                          | `PM`                          |
+| `mm`                      | Minute                                                     | `05`                          |
+| `ss`                      | Second                                                     | `09`                          |
+| `SSS`                     | Millisecond                                                | `250`                         |
+| `'text'`                  | Literal text; `''` is a single quote                       | `'T'` → `T`                   |
+
+Other characters, such as `-`, `.`, `:` and spaces, are taken literally. Any other letter — `z`, `Z`, `X`, `G`, `w`, `u` and so on — stops the service at startup with an error naming it; put literal letters in single quotes. Names of months and weekdays follow the language of the machine running the service. A pattern without any hour or `MM` reads `mm` as the month, so the common slip `yyyy-mm-dd` keeps reading dates.
 
 ```toml
 simple_date_format = "yyyy-MM-dd HH:mm:ss"
@@ -631,7 +639,9 @@ A write touches the **one row** it is about:
 
 - **Create** appends a row below the last one, filling the mapped columns.
 - **Update** writes the mapped columns of that defect's row. A field TestBench does not send keeps its cell; the ID cell is never rewritten.
-- **Delete** removes the whole row — including cells in columns the client does not map — and moves the rows below it up.
+- **Delete** in an `.xlsx` workbook empties every cell of the defect's row, including columns the client does not map, and leaves the empty row in place (`delete_mode = "clear"`, the default). Formulas, merged cells, charts and names that refer to rows below keep pointing at the right rows. With `delete_mode = "remove"` the row is taken out and the rows below move up; openpyxl does not adjust anything that refers to them. In `.csv`, `.tsv` and `.txt` files the row is always taken out, since nothing in them refers to rows.
+- **Text longer than 255 characters** in the title, reporter, status, priority or classification reaches TestBench cut to 252 characters plus `...`, the most it holds. When an update sends that shortened text back unchanged, the cell keeps its full text.
+- **Leading and trailing spaces** are removed from every value when the file is read, so an update writes the value back without them.
 
 Every other row keeps its cells exactly as they were, with their types: a date stays a date and a number a number. Columns that are not part of the mapping and other worksheets are left untouched. A header cell is only filled in when it is empty.
 
@@ -645,7 +655,7 @@ The new file keeps the permissions of the one it replaces:
 - **Hard links** — other hard links to the file keep the old content. A warning is logged.
 
 :::warning
-Rewriting an `.xlsx` file with openpyxl does not preserve everything Excel can store. Charts, images, pivot tables and conditional formatting can be lost, and a formula in a cell that is written is replaced by the written value. Deleting a row does not adjust merged cells or formulas that refer to the rows below it. Keep a backup of production files, or set `readonly = true` for workbooks that contain more than a defect table.
+Rewriting an `.xlsx` file with openpyxl does not preserve everything Excel can store. Charts, images, pivot tables and conditional formatting can be lost, and a formula in a cell that is written is replaced by the written value. With `delete_mode = "remove"`, deleting a row does not adjust merged cells or formulas that refer to the rows below it. Keep a backup of production files, or set `readonly = true` for workbooks that contain more than a defect table.
 :::
 
 ### Formula injection
