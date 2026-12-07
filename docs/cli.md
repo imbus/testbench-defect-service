@@ -326,6 +326,21 @@ testbench-defect-service start [OPTIONS]
 
 Command-line arguments take **precedence** over configuration file settings.
 
+After the banner, the log names what the service is about to serve:
+
+```text
+Starting TestBenchDefectService v0.4.0
+  Reader:   Excel
+  Source:   C:/defects [read-only (.xls)]
+  Config:   config.toml [client_config]
+  Python:   3.12.4 (CPython)
+  Platform: Windows 11 AMD64
+```
+
+`Source` is shown for the built-in readers only. An Excel source is marked `[read-only]`, or
+`[read-only (.xls)]` for legacy workbooks. `Config` names the separate client configuration
+file, or `config.toml [client_config]` when the client is configured in the main file.
+
 :::info[Built-in client class names]
 When using `--client-class`, you can specify:
 - `JsonlDefectClient` — for JSONL file storage

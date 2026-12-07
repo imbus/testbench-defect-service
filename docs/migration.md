@@ -264,6 +264,13 @@ The only prompt is for the **service credentials**; everything else comes from t
 | **Transitions** | Checked for the status field only. | Can be configured for any control field. |
 | **Deleting a defect** | Not supported. | In an `.xlsx` workbook the defect's row is emptied and stays in place; with `delete_mode = "remove"` it is taken out. In a delimited file the row is taken out. |
 | **Spaces around values** | Kept. | Removed when the file is read, so an update writes values back without them. |
+| **Last-edited cell** | Written when a defect was created. | Written on every create and update, as a date cell in `.xlsx` files. |
+| **References** | An empty list left the cell as it was. | An empty list empties the cell. |
+| **User-defined attributes on create** | Not written when a defect was created. | Written together with the new defect. |
+| **Empty header cells** | Left empty. | Filled with the field name when a mapped column has no header. |
+| **Lock file** | In a `tmp/` subfolder. | `<defect file>.lock` next to the defect file. It is created on the first write and left in place. |
+| **Reading** | Every read wrote the file back. | A read never changes the file. |
+| **Login** | User name and password from TestBench were ignored. | They are checked against the service credentials (`set-credentials`). The Defect Manager login in TestBench has to match them. Serve the service over HTTPS when TestBench reaches it over a network; see [Basic Authentication needs TLS](configuration.md#authentication). |
 | **Attribute TestBench sends that is not configured** | The defect was refused. | The defect is written without it, and a warning names the attribute. |
 | **Timestamps** | Local time of the server. | The same: a value without a time zone is the local time of the machine running the service. |
 | **Sync commands** | Any executable. | The script must be a `.bat`, `.sh` or `.exe` file. It is stopped after `timeout_seconds` (default 600). As before, a failed hook fails the sync. |
@@ -313,7 +320,10 @@ written.
    testbench-defect-service configure --view
    ```
 2. **Adjust anything the legacy format could not express** — logging, SSL, `host` / `port`,
-   per-project overrides and sync commands all take their defaults from the service model:
+   per-project overrides and sync commands all take their defaults from the service model.
+   The old wrapper accepted any login; the service checks HTTP Basic Authentication, which
+   needs HTTPS as soon as TestBench reaches the service over a network — set `ssl_cert` and
+   `ssl_key` or put a reverse proxy in front:
 
    ```bash
    testbench-defect-service configure
