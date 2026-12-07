@@ -51,6 +51,25 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 - Sync hooks: the Excel client looks up the defect file only when a hook asks for it with
   `%1`. A project folder it cannot read no longer fails `sync/before` and `sync/after`
   with an HTTP 500.
+- **Breaking:** `.xls` workbooks can only be read, and the Excel client now insists that
+  this is a decision. `file_type = ".xls"` needs `readonly = true`, set globally or for the
+  project; without it, or with `readonly = false`, the service does not start. A
+  `<Project>.properties` that switches a project to `.xls` fails that project's requests
+  with the same message. Before, such a project synced while every create and update failed
+  one defect at a time, and TestBench's changes never reached Excel. The startup log and
+  banner show the source as `read-only (.xls)`.
+- **Breaking:** `file_type` only accepts `.xlsx`, `.xls`, `.csv`, `.tsv` and `.txt`.
+- **Breaking:** `migrate` no longer makes an Excel configuration read-only when the legacy
+  file says nothing about writing — the legacy connector always wrote. It asks, or takes
+  `--readonly true|false`. For `.xls` it asks whether to keep the workbooks read-only or to
+  convert them to `.xlsx` (`--xls-mode readonly|convert`). Without a terminal and without
+  the option, it stops and names the option. A Jira `.conf` still defaults to read-only.
+- `migrate workbook` takes `--config` to switch `file_type` to `.xlsx` in the configuration
+  and in the `<Project>.properties` files beside the workbooks, editing only that line. It
+  then renames each converted `.xls` to `.xls.bak`. Nothing is switched or renamed if a
+  workbook fails. The command ends with a list of what is still to do by hand.
+- Excel client: a `<Project>.properties` file may spell `readonly` as `readOnly`, as the
+  legacy connector did. Before, that spelling was ignored for a project.
 
 ### Added
 

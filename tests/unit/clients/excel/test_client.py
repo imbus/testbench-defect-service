@@ -519,7 +519,8 @@ def _make_format_config(
     return ExcelDefectClientConfig(
         system_name="Excel",
         excel_file_path=base_path,
-        file_type=file_type,
+        # Spelled as a configuration may spell it (".CSV"); the model normalises it.
+        file_type=file_type,  # type: ignore[arg-type]
         simple_date_format="yyyy-MM-dd",
         defects_data_header_line=1,
         defects_data_starting_line=2,
@@ -1859,3 +1860,71 @@ class TestNumericCellsInWorkbooks:
         cells = self._cells(xlsx_config, 3)
         assert cells[0] == "D-0002"
         assert cells[9] == 2.5
+
+
+@pytest.mark.unit
+class TestXlsDecisionInAProjectFile:
+    """A `<Project>.properties` file is read per request, after the startup check ran."""
+
+    @staticmethod
+    def _write_properties(project_path: Path, body: str) -> None:
+        (project_path / "demo" / "demo.properties").write_text(body, encoding="utf-8")
+        (project_path / "demo" / "defects.xls").write_bytes(b"legacy workbook")
+
+    def test_switching_to_xls_without_readonly_refuses_the_project(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        self._write_properties(excel_project_path, "fileType=.xls\n")
+        client = ExcelDefectClient(config)
+
+        with pytest.raises(ServerError, match=r"project 'demo'.*explicit decision"):
+            client.check_login("demo")
+
+    def test_switching_to_xls_while_writing_refuses_the_project(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        config.readonly = True
+        self._write_properties(excel_project_path, "fileType=.xls\nreadOnly=false\n")
+        client = ExcelDefectClient(config)
+
+        with pytest.raises(ServerError, match="cannot be written"):
+            client.check_login("demo")
+
+    def test_xls_marked_readonly_in_the_project_file_is_used(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        self._write_properties(excel_project_path, "fileType=.xls\nreadOnly=true\n")
+        client = ExcelDefectClient(config)
+
+        assert client.check_login("demo") is True
+        assert client._get_effective_config("demo").readonly is True
+
+    def test_xls_under_a_global_readonly_is_used(
+        self, excel_project_path: Path, config: ExcelDefectClientConfig
+    ) -> None:
+        readonly_config = ExcelDefectClientConfig.model_validate(
+            {**config.model_dump(), "readonly": True}
+        )
+        self._write_properties(excel_project_path, "fileType=.xls\n")
+        client = ExcelDefectClient(readonly_config)
+
+        assert client.check_login("demo") is True
+
+    def test_a_project_block_inheriting_readonly_survives_another_projects_file(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        """The merged config of one project still holds every project block. Re-checking
+        those blocks against the merged values would refuse a block that is fine."""
+        readonly_config = ExcelDefectClientConfig.model_validate(
+            {
+                **config.model_dump(exclude={"projects"}),
+                "readonly": True,
+                "projects": {"legacy": {"file_type": ".xls"}},
+            }
+        )
+        (excel_project_path / "demo" / "demo.properties").write_text(
+            "readOnly=false\n", encoding="utf-8"
+        )
+        client = ExcelDefectClient(readonly_config)
+
+        assert client._get_effective_config("demo").readonly is False

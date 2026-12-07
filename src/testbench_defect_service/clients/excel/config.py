@@ -1,9 +1,17 @@
 import re
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from testbench_defect_service.log import logger
 from testbench_defect_service.models.config import PhaseCommands
@@ -52,7 +60,8 @@ def _split_csv(raw_value: Any) -> list[str]:
     return [part.strip() for part in str(raw_value).split(",") if part.strip()]
 
 
-def _normalize_file_type(value: Any) -> str | None:
+def normalize_file_type(value: Any) -> str | None:
+    """Spell a file type the way `file_type` stores it: lower case, with a leading dot."""
     if value is None:
         return None
     normalized = str(value).strip().lower()
@@ -61,6 +70,49 @@ def _normalize_file_type(value: Any) -> str | None:
     if not normalized.startswith("."):
         normalized = f".{normalized}"
     return normalized
+
+
+#: The file types the client reads. Only `.xls` cannot be written - see `xls_access_problem`.
+FileType = Literal[".xlsx", ".xls", ".csv", ".tsv", ".txt"]
+LEGACY_XLS = ".xls"
+
+#: Validation context key for a config merged from the global one and a project's overrides.
+EFFECTIVE_CONFIG = "effective_config"
+
+
+def access_label(file_type: str | None, readonly: bool) -> str | None:
+    """How the startup summary describes a read-only Excel source, or None if it is writable."""
+    if file_type == LEGACY_XLS:
+        return "read-only (.xls)"
+    return "read-only" if readonly else None
+
+
+def xls_access_problem(file_type: str | None, readonly: bool | None, where: str) -> str | None:
+    """Why *file_type* with *readonly* cannot be used, or None when it can.
+
+    A `.xls` workbook can only be read. That is acceptable, but only as a choice someone
+    made: TestBench then never writes back, which a configuration converted from the legacy
+    connector - which did write `.xls` files - must not turn into unnoticed. *readonly* is
+    None when no configuration layer set it, which is not that choice.
+    """
+    if file_type != LEGACY_XLS:
+        return None
+    convert = (
+        "convert the workbook with `testbench-defect-service migrate workbook <folder> "
+        "--config <config file>`, which also sets file_type to '.xlsx'"
+    )
+    if readonly is None:
+        return (
+            f"{where}: file_type '.xls' needs an explicit decision, because .xls workbooks "
+            "can only be read. Either set readonly = true (Excel stays the leading side and "
+            f"TestBench changes are not written back), or {convert} to sync both ways."
+        )
+    if not readonly:
+        return (
+            f"{where}: readonly = false, but .xls workbooks cannot be written. Set "
+            f"readonly = true, or {convert}."
+        )
+    return None
 
 
 def _normalize_control_field_name(name: str) -> str:
@@ -371,16 +423,23 @@ class UserDefiendAttributes(BaseModel):
 class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    readonly: bool | None = None
+    readonly: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices("readonly", "readOnly"),
+        description="Whether TestBench may not write to this project's defect file.",
+    )
     worksheet_name: str | None = Field(
         default=None,
         validation_alias=AliasChoices("worksheet_name", "worksheetName"),
         description="Name of the worksheet in the Excel file that contains the defects data.",
     )
-    file_type: str | None = Field(
+    file_type: FileType | None = Field(
         default=None,
         validation_alias=AliasChoices("file_type", "fileType"),
-        description="Type of the Excel file (e.g., '.xlsx', '.xls', '.csv', '.txt').",
+        description=(
+            "Type of the defect file: '.xlsx', '.xls', '.csv', '.tsv' or '.txt'. "
+            "'.xls' can only be read and needs readonly = true."
+        ),
     )
     simple_date_format: str | None = Field(
         default=None,
@@ -390,8 +449,8 @@ class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
 
     @field_validator("file_type", mode="before")
     @classmethod
-    def normalize_file_type(cls, value: Any) -> str | None:
-        return _normalize_file_type(value)
+    def _normalize_file_type_field(cls, value: Any) -> str | None:
+        return normalize_file_type(value)
 
     defects_data_header_line: int | None = Field(
         default=None,
@@ -553,10 +612,13 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
         description="Name of the worksheet in the Excel file.",
     )
 
-    file_type: str | None = Field(
+    file_type: FileType | None = Field(
         default=None,
         validation_alias=AliasChoices("file_type", "fileType"),
-        description="Type of the Excel file (e.g., '.xlsx', '.xls', '.csv', '.txt').",
+        description=(
+            "Type of the defect file: '.xlsx', '.xls', '.csv', '.tsv' or '.txt'. "
+            "'.xls' can only be read and needs readonly = true."
+        ),
     )
     simple_date_format: str | None = Field(
         default=None,
@@ -566,8 +628,8 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
 
     @field_validator("file_type", mode="before")
     @classmethod
-    def normalize_file_type(cls, value: Any) -> str | None:
-        return _normalize_file_type(value)
+    def _normalize_file_type_field(cls, value: Any) -> str | None:
+        return normalize_file_type(value)
 
     defects_data_header_line: int = Field(
         default=1,
@@ -702,3 +764,35 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
         default=1024.0,
         validation_alias=AliasChoices("buffer_max_size_mib", "bufferMaxSizeMiB"),
     )
+
+    @property
+    def explicit_readonly(self) -> bool | None:
+        """`readonly` as configured, or None when only the default applies."""
+        return self.readonly if "readonly" in self.model_fields_set else None
+
+    @model_validator(mode="after")
+    def _require_an_xls_decision(self, info: ValidationInfo) -> "ExcelDefectClientConfig":
+        """Refuse `.xls` unless `readonly = true` was set for it - globally or per project.
+
+        A project block inherits what it leaves unset: its file type and `readonly` come from
+        the global config then, so each is judged on the values that will apply to it. A
+        project's own `<Project>.properties` file is only read at request time; the client
+        checks that layer itself and validates the merged result with `EFFECTIVE_CONFIG`,
+        which skips this check - in a merged config every key looks explicitly set.
+        """
+        if info.context and info.context.get(EFFECTIVE_CONFIG):
+            return self
+        problems = []
+        global_readonly = self.explicit_readonly
+        problem = xls_access_problem(self.file_type, global_readonly, "client_config")
+        if problem:
+            problems.append(problem)
+        for name, project in self.projects.items():
+            readonly = project.readonly if project.readonly is not None else global_readonly
+            file_type = project.file_type or self.file_type
+            problem = xls_access_problem(file_type, readonly, f"project '{name}'")
+            if problem:
+                problems.append(problem)
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self

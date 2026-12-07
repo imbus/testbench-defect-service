@@ -488,3 +488,91 @@ class TestLegacyCommandNormalization:
         config = ExcelDefectClientConfig.model_validate({"excelFilePath": str(tmp_path)})
 
         assert config.commands is None
+
+
+_XLS_DECISION_CASES = [
+    # file type, readonly as configured (missing = not set), accepted?
+    (".xls", {}, False),
+    (".xls", {"readonly": False}, False),
+    (".xls", {"readonly": True}, True),
+    (".xlsx", {}, True),
+    (".xlsx", {"readonly": False}, True),
+    (".csv", {}, True),
+    (".tsv", {"readonly": True}, True),
+]
+
+
+@pytest.mark.unit
+class TestXlsNeedsAnExplicitReadonly:
+    """.xls can only be read. That is fine, but only as a decision somebody made."""
+
+    @pytest.mark.parametrize(("file_type", "readonly", "accepted"), _XLS_DECISION_CASES)
+    def test_global_config(self, file_type: str, readonly: dict, accepted: bool) -> None:
+        def build() -> ExcelDefectClientConfig:
+            return ExcelDefectClientConfig.model_validate(
+                {"excel_file_path": "defects", "file_type": file_type, **readonly}
+            )
+
+        if accepted:
+            build()
+        else:
+            with pytest.raises(ValidationError, match="client_config"):
+                build()
+
+    @pytest.mark.parametrize(("file_type", "readonly", "accepted"), _XLS_DECISION_CASES)
+    def test_project_block(self, file_type: str, readonly: dict, accepted: bool) -> None:
+        def build() -> ExcelDefectClientConfig:
+            return ExcelDefectClientConfig(
+                excel_file_path=Path("defects"),
+                file_type=".xlsx",
+                projects={
+                    "legacy": ProjectConfig.model_validate({"file_type": file_type, **readonly})
+                },
+            )
+
+        if accepted:
+            build()
+        else:
+            with pytest.raises(ValidationError, match="project 'legacy'"):
+                build()
+
+    def test_a_project_inherits_the_global_readonly(self) -> None:
+        ExcelDefectClientConfig(
+            excel_file_path=Path("defects"),
+            readonly=True,
+            projects={"legacy": ProjectConfig(file_type=".xls")},
+        )
+
+    def test_a_project_inherits_the_global_file_type(self) -> None:
+        with pytest.raises(ValidationError, match=r"project 'writer'.*cannot be written"):
+            ExcelDefectClientConfig(
+                excel_file_path=Path("defects"),
+                file_type=".xls",
+                readonly=True,
+                projects={"writer": ProjectConfig(readonly=False)},
+            )
+
+    def test_the_legacy_spelling_counts_as_a_decision(self) -> None:
+        config = ExcelDefectClientConfig.model_validate(
+            {"excelFilePath": "defects", "fileType": "xls", "readOnly": "true"}
+        )
+
+        assert config.file_type == ".xls"
+        assert config.explicit_readonly is True
+
+    def test_the_message_names_both_ways_out(self) -> None:
+        with pytest.raises(ValidationError) as excinfo:
+            ExcelDefectClientConfig(excel_file_path=Path("defects"), file_type=".xls")
+
+        message = str(excinfo.value)
+        assert "readonly = true" in message
+        assert "migrate workbook" in message
+
+    def test_an_unknown_file_type_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="file_type"):
+            ExcelDefectClientConfig.model_validate(
+                {"excel_file_path": "defects", "file_type": ".ods"}
+            )
+
+    def test_a_project_file_spells_readonly_as_the_legacy_connector_did(self) -> None:
+        assert ProjectConfig.model_validate({"readOnly": "true"}).readonly is True

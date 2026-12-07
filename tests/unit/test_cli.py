@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import tomllib
 from click.testing import CliRunner
 
 from testbench_defect_service import cli as cli_module
@@ -410,3 +411,189 @@ def test_migrate_workbook_names_the_workbook_when_given_a_single_file(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "converted: baseline.xls -> baseline.xlsx" in result.output
+
+
+# ---------------------------------------------------------------------------
+# .xls is read-only: migrate makes that a decision, migrate workbook finishes the switch
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def legacy_xls_setup(tmp_path):
+    """A legacy Excel connector configuration for a folder of .xls projects."""
+    data = tmp_path / "defects"
+    make_legacy_workbook(data / "alpha", "alpha.xls")
+    (data / "alpha" / "alpha.properties").write_text(
+        "# project file\nfileType=.xls\n", encoding="utf-8"
+    )
+    legacy_path = tmp_path / "genericexcel.properties"
+    legacy_path.write_text(f"excelFilePath={data.as_posix()}\nfileType=.xls\n", encoding="utf-8")
+    return SimpleNamespace(legacy=legacy_path, data=data, config=tmp_path / "config.toml")
+
+
+@pytest.fixture
+def service_login():
+    with patch.object(conf_converter, "prompt_service_credentials", return_value=_CREDENTIALS):
+        yield
+
+
+def _client_config(config_path):
+    return tomllib.loads(config_path.read_text("utf-8"))["testbench-defect-service"][
+        "client_config"
+    ]
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_without_a_terminal_requires_the_xls_mode(legacy_xls_setup, service_login):
+    result = run_migrate(legacy_xls_setup.legacy, legacy_xls_setup.config)
+
+    assert result.exit_code != 0
+    assert "--xls-mode" in result.output
+    assert not legacy_xls_setup.config.exists()
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_kept_readonly_writes_a_readonly_configuration(
+    legacy_xls_setup, service_login
+):
+    result = run_migrate(legacy_xls_setup.legacy, legacy_xls_setup.config, "--xls-mode", "readonly")
+
+    assert result.exit_code == 0, result.output
+    client_config = _client_config(legacy_xls_setup.config)
+    assert client_config["file_type"] == ".xls"
+    assert client_config["readonly"] is True
+    assert (legacy_xls_setup.data / "alpha" / "alpha.xls").exists()
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_converted_switches_everything_to_xlsx(legacy_xls_setup, service_login):
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate(
+            legacy_xls_setup.legacy, legacy_xls_setup.config, "--xls-mode", "convert"
+        )
+
+    assert result.exit_code == 0, result.output
+    client_config = _client_config(legacy_xls_setup.config)
+    assert client_config["file_type"] == ".xlsx"
+    assert client_config["readonly"] is False
+    project = legacy_xls_setup.data / "alpha"
+    assert (project / "alpha.xlsx").exists()
+    assert not (project / "alpha.xls").exists()
+    assert (project / "alpha.xls.bak").exists()
+    # The project's own file would otherwise switch it back to the .xls it no longer has.
+    assert (project / "alpha.properties").read_text("utf-8") == "# project file\nfileType=.xlsx\n"
+    assert "Still to do" in result.output
+    assert "sync hooks" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_writes_nothing_when_a_workbook_fails(legacy_xls_setup, service_login):
+    legacy_xls_setup.config.write_text(_PREVIOUS_CONFIG, encoding="utf-8")
+
+    with fake_excel(_RecordingExcel(unopenable={"alpha.xls"})):
+        result = run_migrate(
+            legacy_xls_setup.legacy, legacy_xls_setup.config, "--xls-mode", "convert"
+        )
+
+    assert result.exit_code != 0
+    assert legacy_xls_setup.config.read_text("utf-8") == _PREVIOUS_CONFIG
+    assert (legacy_xls_setup.data / "alpha" / "alpha.xls").exists()
+    assert "fileType=.xls" in (legacy_xls_setup.data / "alpha" / "alpha.properties").read_text(
+        "utf-8"
+    )
+
+
+@pytest.mark.unit
+def test_migrate_takes_readonly_from_the_command_line(tmp_path, service_login):
+    legacy_path = tmp_path / "genericexcel.properties"
+    legacy_path.write_text(f"excelFilePath={tmp_path.as_posix()}\nfileType=.csv\n", "utf-8")
+    config_path = tmp_path / "config.toml"
+
+    result = run_migrate(legacy_path, config_path, "--readonly", "false")
+
+    assert result.exit_code == 0, result.output
+    assert _client_config(config_path)["readonly"] is False
+
+
+@pytest.mark.unit
+def test_migrate_of_a_file_that_does_not_say_requires_readonly(tmp_path, service_login):
+    legacy_path = tmp_path / "genericexcel.properties"
+    legacy_path.write_text(f"excelFilePath={tmp_path.as_posix()}\nfileType=.csv\n", "utf-8")
+
+    result = run_migrate(legacy_path, tmp_path / "config.toml")
+
+    assert result.exit_code != 0
+    assert "--readonly true or --readonly false" in result.output
+
+
+_SERVICE_CONFIG = """# service configuration
+[testbench-defect-service.client_config]
+excel_file_path = "defects"
+file_type = ".xls"  # legacy workbooks
+readonly = true
+
+[testbench-defect-service.client_config.projects.beta]
+file_type = '.xls'
+"""
+
+
+@pytest.mark.unit
+def test_migrate_workbook_with_config_switches_the_file_type_in_place(tmp_path):
+    data = tmp_path / "defects"
+    make_legacy_workbook(data / "alpha", "alpha.xls")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(_SERVICE_CONFIG, encoding="utf-8")
+
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate_workbook(data, "--config", str(config_path))
+
+    assert result.exit_code == 0, result.output
+    # Only the file_type lines change - comments and layout are the user's.
+    assert config_path.read_text("utf-8") == _SERVICE_CONFIG.replace('".xls"', '".xlsx"').replace(
+        "'.xls'", "'.xlsx'"
+    )
+    assert (data / "alpha" / "alpha.xls.bak").exists()
+    assert not (data / "alpha" / "alpha.xls").exists()
+    assert "still sets readonly = true" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_workbook_without_config_leaves_the_workbooks_and_says_what_is_left(tmp_path):
+    source = make_legacy_workbook(tmp_path, "alpha.xls")
+
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate_workbook(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert source.exists()
+    assert 'file_type = ".xlsx"' in result.output
+    assert "--config" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_workbook_changes_no_config_when_a_workbook_fails(tmp_path):
+    make_legacy_workbook(tmp_path / "defects", "good.xls")
+    make_legacy_workbook(tmp_path / "defects", "broken.xls")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(_SERVICE_CONFIG, encoding="utf-8")
+
+    with fake_excel(_RecordingExcel(unopenable={"broken.xls"})):
+        result = run_migrate_workbook(tmp_path / "defects", "--config", str(config_path))
+
+    assert result.exit_code != 0
+    assert config_path.read_text("utf-8") == _SERVICE_CONFIG
+    assert (tmp_path / "defects" / "good.xls").exists()
+    assert "not switched" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_workbook_reports_a_config_without_an_xls_file_type(tmp_path):
+    make_legacy_workbook(tmp_path / "defects", "alpha.xls")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('file_type = ".csv"\n', encoding="utf-8")
+
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate_workbook(tmp_path / "defects", "--config", str(config_path))
+
+    assert result.exit_code == 0, result.output
+    assert "sets no file_type of .xls" in result.output

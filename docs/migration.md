@@ -152,12 +152,17 @@ For the OAuth2 flows:
 - For **3LO**, the browser-based OAuth wizard runs when no refresh token is available, and the
   resulting refresh token is stored in the token cache rather than in the configuration.
 
-:::warning[readonly defaults to true]
-A legacy file that says nothing about writing is converted into a **read-only** client. The old
-wrappers were set up per system by an administrator, so silently granting write access would be
-the more dangerous guess. If the migrated service must create and update defects, set
-`readonly = false` in the generated file — or set `wrapper.readonly: false` (Jira) /
-`readOnly=false` (Excel) in the legacy file before migrating.
+:::warning[Writing back is a decision]
+**Jira:** a `.conf` that says nothing about writing is converted into a **read-only** client.
+The old wrapper was set up per system by an administrator, so silently granting write access
+would be the more dangerous guess. Pass `--readonly false`, or set `wrapper.readonly: false`
+in the `.conf` before migrating, if the service must create and update defects.
+
+**Excel:** the old connector always wrote, so nothing is defaulted. `readonly` comes from
+`--readonly`, else from the legacy `readOnly`, and is asked for when neither says. `.xls`
+workbooks can only be read: you either keep them read-only or let `migrate` convert them to
+`.xlsx` (`--xls-mode readonly|convert`, see [`migrate`](cli.md#writing-back-and-xls-workbooks)).
+Without a terminal, `migrate` stops and names the option to pass.
 :::
 
 ---
@@ -238,7 +243,7 @@ The only prompt is for the **service credentials**; everything else comes from t
 
 | Topic | Old wrapper | Defect service |
 | ----- | ----------- | -------------- |
-| **`.xls` files** | Read and written. | Read only. Convert the workbook with [`migrate workbook`](cli.md#migrate-workbook) and set `fileType=.xlsx` to create, update or delete defects. |
+| **`.xls` files** | Read and written. | Read only, and only as a decision: `fileType=.xls` needs `readonly = true`, otherwise the service does not start. To sync both ways, convert the workbooks — `migrate --xls-mode convert`, or [`migrate workbook --config`](cli.md#migrate-workbook) for a configuration that is already migrated. |
 | **No transitions configured** | No status change was possible. | Every change is allowed. As soon as one transition is configured for a control field, only the configured ones are. |
 | **Transitions** | Checked for the status field only. | Can be configured for any control field. |
 | **Deleting a defect** | Not supported. | The defect's row is removed from the file. |
@@ -318,7 +323,10 @@ written.
 | `Cannot convert the Excel .properties file: <field>: <message>`                         | The same, for the Excel model — usually a missing`excelFilePath` or an unsupported `fileType`.       | As above.                                                                               |
 | `Jira authentication setup was cancelled` / `Service credentials setup was cancelled` | A prompt was aborted.                                                                                     | Re-run the command; the existing configuration was not touched.                         |
 | The Jira extra is reported as missing                                                     | The Jira dependencies are not installed, so the authentication prompts cannot run.                        | `pip install "testbench-defect-service[jira]"`                                        |
-| Defects are visible but cannot be changed                                                 | `readonly` defaulted to `true`.                                                                       | Set`readonly = false` in the generated configuration.                                 |
+| Defects are visible but cannot be changed                                                 | `readonly` is `true` — the Jira default, or the choice made for Excel.                                | Set`readonly = false` in the generated configuration (not possible for `.xls`).        |
+| `The legacy configuration uses .xls workbooks, which this service can only read.`         | `migrate` ran without a terminal and `--xls-mode` was not given.                                          | Pass `--xls-mode readonly` or `--xls-mode convert`.                                      |
+| `The legacy file does not say whether TestBench may write to the defect files (readOnly).` | `migrate` ran without a terminal, and neither `--readonly` nor the legacy `readOnly` says.               | Pass `--readonly true` or `--readonly false`.                                            |
+| `file_type '.xls' needs an explicit decision` at startup                                  | A `.xls` project without `readonly`, globally or in `[projects.<name>]`.                                | Set `readonly = true`, or convert with `migrate workbook <folder> --config <file>`.      |
 
 ### Entries that were not carried over
 
