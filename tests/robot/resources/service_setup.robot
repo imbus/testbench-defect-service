@@ -23,11 +23,11 @@ Stop Defect Service
 Start Defect Service
     [Arguments]    ${reader_class}=${EMPTY}    ${reader_config}=${EMPTY}
     ${command}=    Create List    testbench-defect-service    start
-    IF    "${reader_class}"
+    IF    $reader_class
         Append To List    ${command}    --client-class    ${reader_class}
     END
 
-    IF    "${reader_config}"
+    IF    $reader_config
         Append To List    ${command}    --client-config    ${reader_config}
     END
 

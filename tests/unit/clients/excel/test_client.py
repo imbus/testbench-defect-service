@@ -1,4 +1,5 @@
 import os
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2443,3 +2444,26 @@ class TestProjectFoldersOnOffer:
         syncable_config.readonly = True
 
         assert ExcelDefectClient(syncable_config).get_projects() == ["demo", "locked"]
+
+
+@pytest.mark.unit
+def test_a_real_hook_receives_the_defect_file_for_percent_one(
+    syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, tmp_path: Path
+):
+    """End to end, without a mocked process: the legacy `%1` reaches the script as the path
+    of the project's defect file."""
+    received = tmp_path / "received.txt"
+    if sys.platform == "win32":
+        script = tmp_path / "hook.bat"
+        script.write_text(f'@echo off\r\necho %~1> "{received}"\r\n', encoding="ascii")
+    else:
+        script = tmp_path / "hook.sh"
+        script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$1" > "{received}"\n', encoding="ascii")
+        script.chmod(0o755)
+    syncable_config.commands = PhaseCommands(presync=SyncCommandConfig(manual=f'"{script}" %1'))
+    defect_file = (syncable_config.excel_file_path / "demo" / "defects.csv").resolve()
+
+    protocol = ExcelDefectClient(syncable_config).before_sync("demo", "manual", sync_context)
+
+    assert protocol.successes
+    assert received.read_text().strip() == str(defect_file)
