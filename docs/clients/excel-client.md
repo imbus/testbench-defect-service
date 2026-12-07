@@ -627,6 +627,13 @@ Every other row keeps its cells exactly as they were, with their types: a date s
 
 The changed file is first written next to the original as `<defect file>.tmp` and then put in its place in one step, so a write that fails — for example because the workbook is open in Excel — leaves the original file as it was.
 
+The new file keeps the permissions of the one it replaces:
+
+- **Windows** — the file's access control list (ACL) is kept, including entries set on the file itself. No extra privilege is needed.
+- **Linux / macOS** — the mode bits are kept. The owner and group are kept only where the service account may set them. Otherwise the file now belongs to the service account, and a warning is logged.
+- **Symlinks** — if the defect file is a symlink, the file it points to is updated, and the link stays.
+- **Hard links** — other hard links to the file keep the old content. A warning is logged.
+
 :::warning
 Rewriting an `.xlsx` file with openpyxl does not preserve everything Excel can store. Charts, images, pivot tables and conditional formatting can be lost, and a formula in a cell that is written is replaced by the written value. Deleting a row does not adjust merged cells or formulas that refer to the rows below it. Keep a backup of production files, or set `readonly = true` for workbooks that contain more than a defect table.
 :::
