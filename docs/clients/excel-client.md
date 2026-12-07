@@ -248,7 +248,7 @@ values        = ["bug", "change_request"]
 TestBench tells the service at sync time which attribute it uses for status, priority and classification. Each of those attribute names must match a control field `name`. The one exception: `class` and `classification` address the same control field, whichever of the two names it was configured with — the legacy connector's sample configuration says `class`, so a TestBench project set up against it keeps working unchanged.
 
 - **No matching control field** — the import is rejected with `sync attribute '<name>' for '<field>' is not configured in the Excel control fields`.
-- **Value outside `values`** — create and update are rejected with the list of allowed values.
+- **Value outside `values`** — create and update are rejected with the list of allowed values. A control field with an empty `values` list accepts any value.
 
 ### Transitions
 
@@ -320,7 +320,9 @@ falseValue = "no"
 | `value`                      | String                        | Fallback value used when the column is not present in the file.                                           |
 | `trueValue` / `falseValue` | String                        | Cell values representing`true` / `false` for `BOOLEAN` fields. Default to `"true"` / `"false"`. |
 
-`BOOLEAN` values are translated in both directions: cells matching `trueValue` are read as `true`, cells matching `falseValue` as `false`, and writes convert `true` / `false` back to `trueValue` / `falseValue`. An empty cell is unset. A cell that holds anything else is never taken for `false`: the attribute is left out of that defect, a warning names the value, and the cell stays as it is in the file.
+`BOOLEAN` values are translated in both directions: cells matching `trueValue` are read as `true`, cells matching `falseValue` as `false`, and writes convert `true` / `false` back to `trueValue` / `falseValue`. An empty cell is unset. A cell that holds anything else is never taken for `false`: the attribute is left out of that defect, a warning names the value, and the cell stays as it is in the file. A cell matches a label regardless of case and surrounding spaces (`" Yes"` matches `yes`), and a real Excel `TRUE` / `FALSE` cell is read as `true` / `false` whatever the labels are.
+
+When TestBench sends an attribute without a value, the cell is left as it is; an empty value clears the cell. In an `.xlsx` file, a value that is a plain number is written as a number when the cell — or, for a new row, the cell above it — already holds a number, so sums and filters in Excel keep working. Everywhere else values are written as text.
 
 ---
 
