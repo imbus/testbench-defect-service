@@ -10,9 +10,11 @@ from testbench_defect_service.utils.conf_converter import (
     EXCEL_CLIENT_CLASS,
     JIRA_CLIENT_CLASS,
     ConfConversionError,
+    ExcelAccess,
     auth_field_names,
     conf_defaults,
     convert_legacy_config,
+    decide_excel_access,
     generate_excel_base_toml,
     generate_jira_base_toml,
     parse_properties_file,
@@ -259,6 +261,7 @@ _EXCEL_PROPERTIES: dict[str, str] = {
     "excelFilePath": r"C:\defects",
     "worksheetName": "defect",
     "fileType": ".xls",
+    "readOnly": "true",
     "simpleDateFormat": "dd.MM.yyyy",
     "defects.header.line": "2",
     "defects.data.startingLine": "12",
@@ -289,9 +292,9 @@ _EXCEL_PROPERTIES: dict[str, str] = {
 }
 
 
-def _excel_client_config(**overrides: Any) -> dict[str, Any]:
+def _excel_client_config(access: ExcelAccess | None = None, /, **overrides: Any) -> dict[str, Any]:
     properties = {**_EXCEL_PROPERTIES, **overrides}
-    toml_text = generate_excel_base_toml(properties, _CREDENTIALS)
+    toml_text = generate_excel_base_toml(properties, _CREDENTIALS, access)
     return dict(tomllib.loads(toml_text)["testbench-defect-service"]["client_config"])
 
 
@@ -360,13 +363,6 @@ class TestGenerateExcelBaseToml:
         assert client_config["attributes"] == ["title", "status", "isOpen"]
         assert client_config["buffer_max_age_minutes"] == 1440.0
         assert client_config["buffer_cleanup_interval_minutes"] == 1.0
-
-    def test_a_conversion_defaults_to_readonly(self) -> None:
-        """A legacy file that never says otherwise must not become a writing client."""
-        assert _excel_client_config()["readonly"] is True
-
-    def test_an_explicit_legacy_readonly_flag_wins(self) -> None:
-        assert _excel_client_config(readonly="false")["readonly"] is False
 
     def test_the_service_section_comes_from_the_service_model(self) -> None:
         toml_text = generate_excel_base_toml(_EXCEL_PROPERTIES, _CREDENTIALS)
@@ -514,7 +510,7 @@ class TestConvertLegacyConfig:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=self._AUTH),
         ):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
 
         service_config = tomllib.loads(toml_text)["testbench-defect-service"]
         assert service_config["client_class"] == JIRA_CLIENT_CLASS
@@ -526,7 +522,7 @@ class TestConvertLegacyConfig:
         legacy_path.write_text(_LEGACY_PROPERTIES_TEXT, encoding="utf-8")
 
         with patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
 
         service_config = tomllib.loads(toml_text)["testbench-defect-service"]
         assert service_config["client_class"] == EXCEL_CLIENT_CLASS
@@ -539,7 +535,7 @@ class TestConvertLegacyConfig:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=self._AUTH),
         ):
-            toml_text = convert_legacy_config(legacy_path, source_type="jira")
+            toml_text = convert_legacy_config(legacy_path, source_type="jira").toml
 
         assert tomllib.loads(toml_text)["testbench-defect-service"]["client_class"] == (
             JIRA_CLIENT_CLASS
@@ -617,7 +613,7 @@ class TestUnusableLegacyFilesAreRejected:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=self._AUTH),
         ):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
 
         client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
         assert client_config["server_url"] == _SERVER_URL
@@ -763,7 +759,7 @@ class TestProjectQueriesBecomeItbProjects:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=dict(self._AUTH)),
         ):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
         return dict(tomllib.loads(toml_text)["testbench-defect-service"]["client_config"])
 
     def test_each_entry_becomes_an_itb_project_with_its_query(self, tmp_path) -> None:
@@ -911,3 +907,150 @@ class TestLegacyExcelConnectorParity:
         assert client_config["id_prefix"] == "Bug "
         assert "1 legacy setting(s) were NOT carried over" in output
         assert "systemVersion" in output
+
+
+def _answer_select(answer: Any):
+    """Let `migrate` find a terminal and answer its one questionary.select with *answer*."""
+    select = MagicMock()
+    select.return_value.ask.return_value = answer
+    return (
+        patch(f"{_CONVERTER}._can_prompt", return_value=True),
+        patch(f"{_CONVERTER}.questionary.select", select),
+    )
+
+
+_CSV_PROPERTIES = {"excelFilePath": r"C:\defects", "fileType": ".csv"}
+_XLS_PROPERTIES = {"excelFilePath": r"C:\defects", "fileType": "xls"}
+
+
+@pytest.mark.unit
+class TestTheExcelAccessIsDecidedNotDefaulted:
+    """The legacy connector always wrote. Whether the converted client does - and what becomes
+    of .xls workbooks, which this service can only read - is never decided silently."""
+
+    def test_readonly_from_the_command_line_wins_over_the_legacy_file(self) -> None:
+        properties = {**_CSV_PROPERTIES, "readOnly": "true"}
+
+        assert decide_excel_access(properties, readonly=False) == ExcelAccess(readonly=False)
+
+    def test_the_legacy_files_own_readonly_is_used(self) -> None:
+        properties = {**_CSV_PROPERTIES, "readOnly": "false"}
+
+        assert decide_excel_access(properties) == ExcelAccess(readonly=False)
+
+    def test_an_unreadable_legacy_readonly_is_rejected(self) -> None:
+        with pytest.raises(ConfConversionError, match="maybe"):
+            decide_excel_access({**_CSV_PROPERTIES, "readOnly": "maybe"})
+
+    def test_without_an_answer_and_without_a_terminal_the_option_is_named(self) -> None:
+        with (
+            patch(f"{_CONVERTER}._can_prompt", return_value=False),
+            pytest.raises(ConfConversionError, match="--readonly true or --readonly false"),
+        ):
+            decide_excel_access(_CSV_PROPERTIES)
+
+    @pytest.mark.parametrize("answer", [True, False])
+    def test_without_an_answer_it_is_asked_for(self, answer: bool) -> None:
+        can_prompt, select = _answer_select(answer)
+        with can_prompt, select:
+            assert decide_excel_access(_CSV_PROPERTIES) == ExcelAccess(readonly=answer)
+
+    def test_a_cancelled_question_cancels_the_conversion(self) -> None:
+        can_prompt, select = _answer_select(None)
+        with can_prompt, select, pytest.raises(ConfConversionError, match="cancelled"):
+            decide_excel_access(_CSV_PROPERTIES)
+
+    def test_xls_that_the_legacy_file_marks_readonly_stays_readonly(self) -> None:
+        properties = {**_XLS_PROPERTIES, "readOnly": "true"}
+
+        assert decide_excel_access(properties) == ExcelAccess(readonly=True)
+
+    def test_xls_with_readonly_from_the_command_line_stays_readonly(self) -> None:
+        assert decide_excel_access(_XLS_PROPERTIES, readonly=True) == ExcelAccess(readonly=True)
+
+    @pytest.mark.parametrize("legacy_readonly", [None, "false"])
+    def test_xls_without_a_mode_and_without_a_terminal_names_the_option(
+        self, legacy_readonly: str | None
+    ) -> None:
+        """`readOnly=false` was the legacy connector writing .xls - not possible any more."""
+        properties = dict(_XLS_PROPERTIES)
+        if legacy_readonly is not None:
+            properties["readOnly"] = legacy_readonly
+        with (
+            patch(f"{_CONVERTER}._can_prompt", return_value=False),
+            pytest.raises(ConfConversionError, match="--xls-mode convert"),
+        ):
+            decide_excel_access(properties)
+
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            ("readonly", ExcelAccess(readonly=True)),
+            ("convert", ExcelAccess(readonly=False, convert_xls=True)),
+        ],
+    )
+    def test_xls_without_a_mode_is_asked_for(self, answer: str, expected: ExcelAccess) -> None:
+        can_prompt, select = _answer_select(answer)
+        with can_prompt, select:
+            assert decide_excel_access(_XLS_PROPERTIES) == expected
+
+    def test_xls_readonly_mode_cannot_be_combined_with_writing(self) -> None:
+        with pytest.raises(ConfConversionError, match="cannot be written"):
+            decide_excel_access(_XLS_PROPERTIES, readonly=False, xls_mode="readonly")
+
+    def test_converting_syncs_both_ways_unless_told_otherwise(self, capsys) -> None:
+        assert decide_excel_access(_XLS_PROPERTIES, xls_mode="convert") == ExcelAccess(
+            readonly=False, convert_xls=True
+        )
+        assert decide_excel_access(_XLS_PROPERTIES, readonly=True, xls_mode="convert") == (
+            ExcelAccess(readonly=True, convert_xls=True)
+        )
+        # The warning is shown even when the choice came from the command line.
+        assert "Macros" in capsys.readouterr().out
+
+    def test_a_converted_configuration_reads_xlsx_and_writes(self) -> None:
+        client_config = _excel_client_config(ExcelAccess(readonly=False, convert_xls=True))
+
+        assert client_config["file_type"] == ".xlsx"
+        assert client_config["readonly"] is False
+
+    def test_readonly_xls_converts_into_a_valid_configuration(self) -> None:
+        client_config = _excel_client_config(ExcelAccess(readonly=True), readOnly="false")
+
+        assert client_config["file_type"] == ".xls"
+        assert client_config["readonly"] is True
+
+    def test_convert_legacy_config_names_the_folder_still_to_convert(self, tmp_path) -> None:
+        legacy_path = tmp_path / "genericexcel.properties"
+        legacy_path.write_text(
+            f"excelFilePath={(tmp_path / 'defects').as_posix()}\nfileType=.xls\n", "utf-8"
+        )
+
+        with patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS):
+            converted = convert_legacy_config(legacy_path, xls_mode="convert")
+
+        assert converted.workbooks_to_convert == (tmp_path / "defects").resolve()
+
+    def test_a_readonly_conversion_converts_no_workbooks(self, tmp_path) -> None:
+        legacy_path = tmp_path / "genericexcel.properties"
+        legacy_path.write_text("excelFilePath=defects\nfileType=.xls\n", "utf-8")
+
+        with patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS):
+            converted = convert_legacy_config(legacy_path, xls_mode="readonly")
+
+        assert converted.workbooks_to_convert is None
+
+    def test_readonly_from_the_command_line_applies_to_jira_too(self, tmp_path) -> None:
+        legacy_path = _write_legacy_conf(tmp_path)
+
+        with (
+            patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
+            patch(
+                f"{_CONVERTER}.prompt_jira_auth_config",
+                return_value={"auth_type": "token", "token": "t"},
+            ),
+        ):
+            converted = convert_legacy_config(legacy_path, readonly=False)
+
+        client_config = tomllib.loads(converted.toml)["testbench-defect-service"]["client_config"]
+        assert client_config["readonly"] is False

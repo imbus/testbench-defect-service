@@ -6,12 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from testbench_defect_service.clients.excel.config import ExcelDefectClientConfig
 from testbench_defect_service.clients.jira.config import JiraDefectClientConfig
 from testbench_defect_service.clients.jsonl.config import JsonlDefectClientConfig
 from testbench_defect_service.utils.client_summary import (
     build_client_summary,
     log_client_summary,
 )
+from testbench_defect_service.utils.motd import build_client_motd
 
 
 def _app_config(client_config, client_class="", client_config_path=None):
@@ -107,3 +109,22 @@ class TestLogClientSummary:
             log_client_summary(object())  # type: ignore[arg-type]
 
         assert caplog.records == []
+
+
+class TestExcelAccessIsShown:
+    """A read-only Excel source must be visible at startup, .xls above all."""
+
+    @pytest.mark.parametrize(
+        ("settings", "suffix"),
+        [
+            ({"file_type": ".xls", "readonly": True}, " [read-only (.xls)]"),
+            ({"file_type": ".xlsx", "readonly": True}, " [read-only]"),
+            ({"file_type": ".xlsx"}, ""),
+        ],
+    )
+    def test_log_summary_and_motd(self, tmp_path, settings, suffix):
+        client_config = ExcelDefectClientConfig(excel_file_path=tmp_path, **settings)
+        app_config = _app_config(client_config)
+
+        assert build_client_summary(app_config)["Source"] == tmp_path.as_posix() + suffix
+        assert build_client_motd(app_config)["source"] == tmp_path.as_posix() + suffix

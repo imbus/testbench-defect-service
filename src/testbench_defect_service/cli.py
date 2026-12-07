@@ -14,6 +14,7 @@ from testbench_defect_service.log import logger
 from testbench_defect_service.utils.client_summary import log_client_summary
 from testbench_defect_service.utils.conf_converter import (
     LEGACY_SOURCE_TYPES,
+    XLS_MODES,
     ConfConversionError,
     convert_legacy_config,
 )
@@ -306,12 +307,29 @@ def set_credentials(config_path, username, password):
     type=click.Choice(sorted(set(LEGACY_SOURCE_TYPES.values()))),
     help="Legacy source type  [default: detected from the file extension]",
 )
+@click.option(
+    "--readonly",
+    type=click.BOOL,
+    default=None,
+    metavar="true|false",
+    help="Whether TestBench may not write to the defect source. Overrides the legacy file; "
+    "asked for when an Excel file does not say.",
+)
+@click.option(
+    "--xls-mode",
+    type=click.Choice(XLS_MODES),
+    default=None,
+    help="For .xls workbooks, which can only be read: keep them read-only, or convert them "
+    "to .xlsx to sync both ways. Asked for when not given.",
+)
 @click.pass_context
-def migrate(
+def migrate(  # noqa: PLR0913
     ctx: click.Context,
     legacy_path: Path | None,
     config_path: Path,
     source_type: str | None,
+    readonly: bool | None,
+    xls_mode: str | None,
 ):
     """Convert a legacy configuration, or run a migration subcommand.
 
@@ -329,41 +347,106 @@ def migrate(
     print_wizard_banner()
 
     try:
-        config_toml = convert_legacy_config(legacy_path, source_type)
+        converted = convert_legacy_config(
+            legacy_path,
+            source_type,
+            readonly=readonly,
+            xls_mode=xls_mode,  # type: ignore[arg-type]  # click.Choice of XLS_MODES
+        )
     except ConfConversionError as e:
         raise click.ClickException(str(e)) from e
 
+    # Converting only adds .xlsx copies, so it goes first: if it fails, the existing
+    # configuration and the .xls workbooks are exactly as they were.
+    results = []
+    if converted.workbooks_to_convert is not None:
+        from testbench_defect_service.clients.excel.xls_converter import (  # noqa: PLC0415
+            ConversionStatus,
+        )
+
+        results = _convert_workbooks(converted.workbooks_to_convert)
+        if any(r.status is ConversionStatus.FAILED for r in results):
+            raise click.ClickException(
+                "Not every .xls workbook could be converted, so the configuration was not "
+                "written and no workbook was set aside. Fix the workbooks above and run "
+                "migrate again, or choose --xls-mode readonly."
+            )
+
     if not backup_config_file(config_path):
+        if results:
+            click.echo("The .xlsx copies stay beside the .xls workbooks.")
         return
 
-    config_path.write_text(config_toml, encoding="utf-8")
-
+    config_path.write_text(converted.toml, encoding="utf-8")
     click.echo(f"\n✓ Created {config_path.name}")
-    click.echo("\nNext steps:")
-    click.echo("  1. Review the generated configuration file")
-    click.echo("  2. Start the service with: testbench-defect-service start")
-    click.echo()
+
+    todo = ["Review the generated configuration file"]
+    if results:
+        from testbench_defect_service.utils import workbook_migration  # noqa: PLC0415
+
+        # The generated configuration already says .xlsx; only project files may not.
+        migration = workbook_migration.finish_migration(results, [])
+        todo.extend(_workbook_todo(results, migration, config_files=[]))
+    todo.append("Start the service with: testbench-defect-service start")
+    _echo_todo(todo)
 
 
 @migrate.command("workbook")
 @click.argument("path", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--config",
+    "config_files",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    metavar="PATH",
+    help="Configuration file of the Excel client (TOML or .properties) whose file_type is "
+    "switched from .xls to .xlsx. Can be given more than once.",
+)
 @click.pass_context
-def migrate_workbook(ctx: click.Context, path: Path):
+def migrate_workbook(ctx: click.Context, path: Path, config_files: tuple[Path, ...]):
     """Convert legacy .xls workbooks to .xlsx.
 
     PATH is a single .xls file or a folder, which is searched recursively. Each workbook
     is written as a sibling .xlsx file; one whose .xlsx already exists is left alone.
 
+    With --config, the configuration is switched to .xlsx as well - including the
+    <Project>.properties files beside the workbooks - and each converted workbook is
+    renamed to .xls.bak. Nothing is switched or renamed if any workbook fails.
+
     Requires Windows with Microsoft Excel, installed via the `convert` extra.
     """
     # Imported here so `start` keeps working without the excel/convert extras installed.
+    from testbench_defect_service.clients.excel import xls_converter  # noqa: PLC0415
+    from testbench_defect_service.utils import workbook_migration  # noqa: PLC0415
+
+    results = _convert_workbooks(path)
+    if not results:
+        return
+
+    if any(r.status is xls_converter.ConversionStatus.FAILED for r in results):
+        if config_files:
+            click.echo(
+                "\nNot every workbook was converted, so the configuration was not switched "
+                "and no workbook was set aside."
+            )
+        ctx.exit(1)
+
+    migration = None
+    if config_files:
+        migration = workbook_migration.finish_migration(results, config_files)
+    todo = _workbook_todo(results, migration, config_files=list(config_files))
+    todo.append("Restart the service")
+    _echo_todo(todo)
+
+
+def _convert_workbooks(path: Path) -> list:
+    """Convert the `.xls` workbooks at *path* and print what became of each."""
     from testbench_defect_service.clients.excel import xls_converter  # noqa: PLC0415
 
     sources = xls_converter.find_xls_files(path)
     if not sources:
         click.echo(f"No .xls workbooks found in '{path}'.")
-        return
-
+        return []
     click.echo(f"Found {len(sources)} .xls workbook(s). Starting Microsoft Excel...")
     click.echo()
     try:
@@ -373,9 +456,53 @@ def migrate_workbook(ctx: click.Context, path: Path):
         raise click.ClickException(str(e)) from e
 
     _report_conversion(results, path)
+    return results
 
-    if any(r.status is xls_converter.ConversionStatus.FAILED for r in results):
-        ctx.exit(1)
+
+def _workbook_todo(results, migration, config_files: list[Path]) -> list[str]:
+    """What is left to do by hand after the workbooks were converted."""
+    from testbench_defect_service.clients.excel.xls_converter import (  # noqa: PLC0415
+        ConversionStatus,
+    )
+
+    todo = []
+    if migration is None:
+        todo.append(
+            'Set file_type = ".xlsx" in the Excel client configuration, and in any '
+            "<Project>.properties that sets fileType - or run this command again with "
+            "--config <file>. The service reads the .xls workbooks until then."
+        )
+        todo.append("Remove or archive the .xls workbooks once the service reads the .xlsx files")
+    else:
+        for config_file in config_files:
+            if config_file not in migration.switched:
+                todo.append(
+                    f"{config_file.name} sets no file_type of .xls: check which file type it "
+                    "configures"
+                )
+        for config_file in migration.still_readonly:
+            todo.append(
+                f"{config_file.name} still sets readonly = true: set it to false so "
+                "TestBench can write back"
+            )
+        for source, reason in migration.not_set_aside:
+            todo.append(f"Set aside {source.name} by hand ({reason})")
+    skipped = [r for r in results if r.status is ConversionStatus.SKIPPED]
+    if skipped:
+        names = ", ".join(r.source.name for r in skipped)
+        todo.append(
+            f"Check {names}: an .xlsx file already existed, so it was not converted and "
+            "the .xls was left in place. Make sure the .xlsx holds the current defects"
+        )
+    todo.append("Change scripts and sync hooks that open the .xls workbooks to the .xlsx files")
+    return todo
+
+
+def _echo_todo(todo: list[str]) -> None:
+    click.echo("\nStill to do:")
+    for number, step in enumerate(todo, 1):
+        click.echo(f"  {number}. {step}")
+    click.echo()
 
 
 def _display_name(source: Path, root: Path) -> str:

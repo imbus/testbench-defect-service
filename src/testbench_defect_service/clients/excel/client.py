@@ -11,9 +11,11 @@ from sanic import NotFound, ServerError
 
 from testbench_defect_service.clients.abstract_client import AbstractDefectClient
 from testbench_defect_service.clients.excel.config import (
+    EFFECTIVE_CONFIG,
     ExcelDefectClientConfig,
     ProjectConfig,
     is_sync_hook_key,
+    xls_access_problem,
 )
 from testbench_defect_service.clients.excel.file_utils import (
     delete_defect_row,
@@ -870,11 +872,32 @@ class ExcelDefectClient(AbstractDefectClient):
             return self.config
 
         logger.debug("Merging project-specific config for project '%s'", project)
+        self._require_an_xls_decision(project, overrides)
         merged_config = self.config.model_dump()
         for override in overrides:
             merged_config.update(override.model_dump(exclude_none=True))
         merged_config["projects"] = self.config.projects
-        return ExcelDefectClientConfig.model_validate(merged_config)
+        return ExcelDefectClientConfig.model_validate(
+            merged_config, context={EFFECTIVE_CONFIG: True}
+        )
+
+    def _require_an_xls_decision(self, project: str, overrides: list[ProjectConfig]) -> None:
+        """Refuse a project whose overrides end up at `.xls` without `readonly = true`.
+
+        The config model checks the global config and `[projects.<name>]` at startup; a
+        `<Project>.properties` file can still switch a project to `.xls` afterwards. Without
+        this, the project would sync with every create and update failing one defect at a
+        time, and TestBench's changes would never reach the file.
+        """
+        file_type = self.config.file_type
+        readonly = self.config.explicit_readonly
+        for override in overrides:
+            file_type = override.file_type or file_type
+            if override.readonly is not None:
+                readonly = override.readonly
+        problem = xls_access_problem(file_type, readonly, f"project '{project}'")
+        if problem:
+            raise ServerError(problem)
 
     def _report_ambiguous_ids(
         self,

@@ -157,10 +157,35 @@ carried over, what you are asked for, and how to reconnect TestBench afterwards.
 | `--from PATH` | Legacy `.conf` or `.properties` file to convert (required) | - |
 | `--path PATH` | Path to the configuration file to write | `config.toml` |
 | `--type [excel\|jira]` | Legacy source type | detected from the file extension |
+| `--readonly true\|false` | Whether TestBench may not write to the defect source. Overrides the legacy file | Excel: from the legacy file, else asked. Jira: from the legacy file, else `true` |
+| `--xls-mode [readonly\|convert]` | What becomes of `.xls` workbooks, see below | asked |
 
 The source type follows from the extension: `.conf` is a Jira wrapper configuration,
 `.properties` an Excel one. Pass `--type` when the file has been renamed and the extension
 no longer says which format it is.
+
+#### Writing back, and `.xls` workbooks
+
+The legacy Excel connector always wrote to its files. Whether the converted Excel client
+does is therefore not defaulted: it comes from `--readonly`, else from the legacy file's
+`readOnly`, and is asked for when neither says.
+
+`.xls` workbooks can only be read by this service. With `fileType=.xls` you choose one of two
+ways, with `--xls-mode` or when asked:
+
+- **`readonly`** — the `.xls` files stay, Excel is the leading side, and TestBench does not
+  write back. The configuration gets `readonly = true`. A legacy file with `readOnly=true`
+  makes this choice by itself.
+- **`convert`** — the workbooks below `excelFilePath` are converted to `.xlsx` as with
+  [`migrate workbook`](#migrate-workbook), and the configuration gets `file_type = ".xlsx"`
+  and, unless `--readonly true` is given, `readonly = false`. This needs Windows with
+  Microsoft Excel, loses macros, and renames each `.xls` to `.xls.bak`, so scripts and sync
+  hooks that open the `.xls` files must be changed. `<Project>.properties` files beside the
+  workbooks are switched to `.xlsx` too. If any workbook fails, nothing is written and no
+  workbook is renamed.
+
+Without a terminal to ask on — in a script, say — `migrate` stops and names the option to
+pass instead of guessing.
 
 ### Examples
 
@@ -173,6 +198,9 @@ testbench-defect-service migrate --from genericexcel.properties --path /etc/defe
 
 # Convert a wrapper file whose extension no longer identifies the format
 testbench-defect-service migrate --from wrapper.txt --type jira
+
+# Convert an Excel configuration with .xls workbooks, converting them to .xlsx
+testbench-defect-service migrate --from genericexcel.properties --xls-mode convert
 ```
 
 :::info[Existing configurations]
@@ -193,23 +221,38 @@ JSONL client with [`init`](#init) or [`configure`](#configure).
 
 Convert legacy `.xls` defect workbooks into the `.xlsx` format the Excel client can write to.
 
-The Excel client reads both formats, but it refuses to *write* to a legacy `.xls` file — so
-creating or updating a defect in one fails with `Writing to legacy .xls files is not
-supported`. This command converts those workbooks once, up front.
+The Excel client reads both formats but can only *write* `.xlsx`: a `.xls` project must be
+configured with `readonly = true`, or the service does not start. This command converts the
+workbooks once, so the project can sync both ways.
 
 ```bash
-testbench-defect-service migrate workbook PATH
+testbench-defect-service migrate workbook PATH [--config FILE ...]
 ```
 
 `PATH` is either a single `.xls` file or a folder, which is searched **recursively**. Each
-workbook is written as an `.xlsx` file beside the original; the `.xls` file is left
-untouched, so the conversion is reversible by deleting the new file.
+workbook is written as an `.xlsx` file beside the original.
+
+The client picks its defect file by `file_type`, so it keeps reading the `.xls` until the
+configuration says `.xlsx`. With `--config`, the command does that as well:
+
+- every `file_type` / `fileType` of `.xls` in the named files is set to `.xlsx` — only that
+  line changes, comments and layout stay;
+- the same happens in `<Project>.properties` files beside the converted workbooks;
+- each converted `.xls` is renamed to `.xls.bak`, so only one workbook remains per project.
+
+If any workbook fails to convert, no configuration is changed and no workbook is renamed.
+Without `--config`, the `.xls` files and the configuration are left as they are.
+
+Either way, the command ends with a list of what is still to do by hand — for instance
+setting `readonly = false` when the configuration still says `true`, or changing scripts and
+sync hooks that open the `.xls` files.
 
 ### Options
 
-| Argument | Description | Default |
+| Argument / option | Description | Default |
 |--------|-------------|---------|
 | `PATH` | A `.xls` file, or a folder to search recursively (required) | - |
+| `--config FILE` | Configuration file of the Excel client (TOML or `.properties`) to switch to `.xlsx`. Can be given more than once | - |
 
 ### Examples
 
@@ -219,6 +262,9 @@ testbench-defect-service migrate workbook "current baseline.xls"
 
 # Convert every .xls below a folder
 testbench-defect-service migrate workbook C:\defects\baselines
+
+# Convert the project folders and switch the service configuration to .xlsx
+testbench-defect-service migrate workbook C:\defects --config config.toml
 ```
 
 Each workbook is reported on its own line, followed by a tally:
@@ -231,6 +277,9 @@ Found 3 .xls workbook(s). Starting Microsoft Excel...
   failed:    archive\corrupt.xls: Excel could not open the file
 
 1 converted, 1 skipped, 1 failed
+
+Still to do:
+  1. ...
 ```
 
 A workbook that already has an `.xlsx` beside it is **skipped**, never overwritten — so

@@ -80,7 +80,7 @@ The Excel client is not bundled in the [ready-to-use executable](../getting-star
 | `.tsv`  | ✅   | ✅    | pandas (tab-separated, fixed) |
 
 :::warning
-Legacy `.xls` files are **read-only**. Attempting to create, update or delete a defect fails with an error asking you to convert the file to `.xlsx`. Set `readonly = true` for `.xls` projects to make this explicit in TestBench, or convert the workbooks with [`migrate workbook`](../cli.md#migrate-workbook).
+Legacy `.xls` files are **read-only**, and that has to be a decision: `file_type = ".xls"` requires `readonly = true` — set globally, in the project's `[projects.<name>]` block or in its `<Project>.properties`. Without it, or with `readonly = false`, the service does not start (for a `<Project>.properties`, requests for that project fail with the same message). The startup log and banner show such a source as `read-only (.xls)`. To sync both ways instead, convert the workbooks with [`migrate workbook --config`](../cli.md#migrate-workbook), which also switches `file_type` to `.xlsx`.
 :::
 
 ---
@@ -134,7 +134,7 @@ values        = ["open", "in_progress", "closed"]
 | Option              | Type   | Description                                                                                                                                                                   | Required               | Default             |
 | ------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------- |
 | `excel_file_path` | String | Root directory containing one subdirectory per project.                                                                                                                       | **Yes**          | —                  |
-| `file_type`       | String | Extension of the defect file inside each project directory, including the dot (`".xlsx"`, `".xls"`, `".csv"`, `".tsv"`, `".txt"`).                                  | **Yes**          | —                  |
+| `file_type`       | String | Extension of the defect file inside each project directory, including the dot (`".xlsx"`, `".xls"`, `".csv"`, `".tsv"`, `".txt"`). Any other value is rejected at startup; `".xls"` requires `readonly = true`. | **Yes**          | —                  |
 | `worksheet_name`  | String | Worksheet to read. Ignored for delimited files. When omitted — or when the sheet is missing or hidden — the first**visible** sheet is used and a warning is reported. | No                     | first visible sheet |
 | `separator`       | String | Single character separating values in`.csv` / `.txt` files. `.tsv` always uses a tab.                                                                                   | For`.csv` / `.txt` | —                  |
 | `escape_formulas` | Boolean | In `.csv` / `.tsv` / `.txt` files, write a value that Excel would run as a formula with a leading `'`. See [Formula injection](#formula-injection). | No | `true` |
@@ -195,7 +195,7 @@ A row the service cannot identify — one that has content but no defect ID, or 
 
 | Option       | Type    | Description                                                               | Required | Default   |
 | ------------ | ------- | ------------------------------------------------------------------------- | -------- | --------- |
-| `readonly` | Boolean | When`true`, all write operations (create, update, delete) are rejected. | No       | `false` |
+| `readonly` | Boolean | When`true`, all write operations (create, update, delete) are rejected. Must be set to `true` for `.xls` files. | No       | `false` |
 
 **Performance**
 
@@ -430,6 +430,7 @@ excel_file_path/
 ```properties
 # project_1/project_1.properties
 fileType=.xls
+readOnly=true
 worksheetName=Defects 2026
 controlFields=status
 status.columnNo=5
@@ -678,7 +679,7 @@ If the directory holding the defect file is not writable, the sidecar cannot be 
 
 | Limitation                                          | Details                                                                                                                                                                                                                        |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **`.xls` is read-only**                     | Creating, updating or deleting a defect in a legacy`.xls` file fails. Convert the file to `.xlsx` with [`migrate workbook`](../cli.md#migrate-workbook).                                                                   |
+| **`.xls` is read-only**                     | A legacy `.xls` file can only be read, so `file_type = ".xls"` requires `readonly = true`. Convert the file to `.xlsx` with [`migrate workbook`](../cli.md#migrate-workbook) to sync both ways.                          |
 | **`.tsv` ignores `separator`**            | A`.tsv` file is always read and written tab-separated; a configured `separator` has no effect on it. Use `.txt` with `separator = "\t"` to take the delimiter from the configuration instead.                          |
 | **Single-character separators only**          | `separator` must be exactly one character. A longer value fails the operation with`Unsupported separator '<value>' for '<file>'`, on reads as well as writes.                                                              |
 | **Editing during a sync**                     | The client locks the file against other writers, but not against a person: avoid editing the spreadsheet while a sync is running. Note that Excel itself holds an exclusive lock on an open workbook, which makes writes fail. |
