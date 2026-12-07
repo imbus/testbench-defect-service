@@ -288,6 +288,15 @@ class LegacyExcelConfigMixin:
         return _normalize_legacy_excel_config(data)
 
 
+#: Shared by the global config and the per-project override.
+_ESCAPE_FORMULAS_DESCRIPTION = (
+    "Prefix a value written to a CSV/TSV/TXT file with ' when it starts with = + - @, a tab or "
+    "a carriage return, so Excel does not run it as a formula when it opens the file. The "
+    "prefix is removed again when the file is read. .xlsx files are always safe: their text "
+    "cells are written as text."
+)
+
+
 class Transition(BaseModel):
     from_state: str
     to_state: str
@@ -402,6 +411,12 @@ class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
         default=None,
         validation_alias=AliasChoices("separator", "separator"),
         description="Character used to separate values in the file (e.g., ',', ';', '\\t').",
+    )
+    escape_formulas: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices("escape_formulas", "escapeFormulas"),
+        description=_ESCAPE_FORMULAS_DESCRIPTION,
+        json_schema_extra={"skip_if_wizard": True},
     )
     control_fields: list[ControlFields] | None = Field(
         default=None,
@@ -572,6 +587,12 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
         default=None,
         validation_alias=AliasChoices("separator", "separator"),
         description="Separator used in the file.",
+    )
+    escape_formulas: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("escape_formulas", "escapeFormulas"),
+        description=_ESCAPE_FORMULAS_DESCRIPTION,
+        json_schema_extra={"skip_if_wizard": True},
     )
     control_fields: list[ControlFields] = Field(
         default_factory=list,
