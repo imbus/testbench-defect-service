@@ -6,9 +6,11 @@
 #   pyinstaller testbench-defect-service.spec --clean --noconfirm
 #
 # Or use the helper script which handles environment setup first:
-#   python build_exe.py
+#   python build_binary.py
 #
 # Output: dist/testbench-defect-service/  (onedir)
+
+import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
@@ -43,6 +45,12 @@ hiddenimports = (
     + [
         # clients wrapped in try/except ImportError
         "testbench_defect_service.clients.jira.client",
+        "testbench_defect_service.clients.excel.client",
+        "testbench_defect_service.clients.excel.xls_converter",
+        # Excel client dependencies (optional `excel` extra)
+        "openpyxl",
+        "pandas",
+        "xlrd",
         # optional third-party deps guarded by try/except in utils/config.py and app.py
         "javaproperties",
         "jira",
@@ -56,6 +64,8 @@ hiddenimports = (
         "multiprocessing.resource_tracker",
         "multiprocessing.spawn",
     ]
+    # Excel COM automation for `migrate workbook` (optional `convert` extra, Windows only)
+    + (["win32com", "win32com.client", "pythoncom", "pywintypes"] if sys.platform == "win32" else [])
 )
 
 a = Analysis(
