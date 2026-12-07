@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 import time
 import zipfile
 from collections.abc import Mapping
@@ -20,6 +21,7 @@ from testbench_defect_service.clients.excel.utils import (
     get_column_mapping_for_config,
     get_visible_sheets,
     is_blank_cell,
+    parse_boolean_udf_value,
     resolve_delimited_separator,
     resolve_sheet_name,
     resolve_visible_sheet_name,
@@ -106,11 +108,15 @@ def _map_boolean_read_value(value: Any, true_value: str, false_value: str) -> st
     """
     if is_blank_cell(value):
         return ""
-    if value == true_value:
-        return "true"
-    if value == false_value:
-        return "false"
-    return str(value)
+    # Compared the way the UDF definition is (`parse_boolean_udf_value`): a cell typed as
+    # "Yes " or "YES" is the label "yes". A real Excel TRUE/FALSE cell arrives as "True" or
+    # "False" and stands for itself, whatever the labels are.
+    parsed = parse_boolean_udf_value(str(value), true_value, false_value)
+    if parsed is None:
+        parsed = parse_boolean_udf_value(str(value), "true", "false")
+    if parsed is None:
+        return str(value)
+    return "true" if parsed else "false"
 
 
 def _validate_column_mapping(
@@ -507,14 +513,44 @@ def _write_row_to_excel(
                 cell.value = value
                 cell.number_format = to_excel_number_format(config.simple_date_format)
             else:
-                cell.value = None if value == "" else value
-                if isinstance(value, str) and value:
+                written = value
+                if col_name != "id":
+                    reference = cell.value
+                    if reference is None and file_row > config.defects_data_starting_line:
+                        reference = worksheet.cell(row=file_row - 1, column=col_idx + 1).value
+                    written = _as_number_like(value, reference)
+                cell.value = None if written == "" else written
+                if isinstance(written, str) and written:
                     # openpyxl turns a string starting with `=` into a formula; a value from
                     # TestBench is text, whatever it starts with.
                     cell.data_type = "s"
         _save_workbook(workbook, defect_path)
     finally:
         workbook.close()
+
+
+_PLAIN_INTEGER = re.compile(r"[+-]?\d+")
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _as_number_like(value: Any, reference: Any) -> Any:
+    """Write *value* as a number where the column holds numbers.
+
+    Every value from TestBench arrives as text. Written as text into a column of numbers, a
+    `3` stopped counting for `SUM()` and sorted among the letters. *reference* is the cell
+    being overwritten, or for a new row the one above it; when it holds a number and *value*
+    is a plain number, the number is written.
+    """
+    if not isinstance(value, str) or isinstance(reference, bool):
+        return value
+    if not isinstance(reference, int | float):
+        return value
+    text = value.strip()
+    if _PLAIN_INTEGER.fullmatch(text):
+        return int(text)
+    if _PLAIN_NUMBER.fullmatch(text):
+        return float(text)
+    return value
 
 
 def _delete_row_from_excel(

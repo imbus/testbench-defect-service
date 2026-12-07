@@ -73,6 +73,15 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   the file. A short row keeps its length and the file keeps its line endings.
   If a file has blank lines above the header, `defects_data_header_line` and
   `defects_data_starting_line` must now count them.
+- Excel client: a control field with an empty `values` list accepts any value, as in the
+  legacy connector. Before, every create and update was rejected.
+- Excel client: a boolean attribute cell matches `trueValue` / `falseValue` regardless of
+  case and surrounding spaces, and a real Excel `TRUE` / `FALSE` cell is read as such. A
+  cell such as `Yes` used to be reported as unknown when the label was `yes`.
+- Excel client: an attribute that TestBench sends without a value no longer clears its
+  cell on update. An empty value still clears it.
+- Excel client: in an `.xlsx` file, a plain number written to a numeric column stays a
+  number instead of becoming text that Excel flags and does not sum.
 - Excel client: boolean attributes without `trueValue` / `falseValue` now use `true` /
   `false` as documented. Before, `true` was written as an empty cell and every cell was
   read as `false`.

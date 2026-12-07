@@ -1045,3 +1045,32 @@ class TestBlankLinesInDelimitedFiles:
         delete_defect_row(defect_path, from_line_3, position)
 
         assert defect_path.read_text(encoding="utf-8").splitlines() == ["id,title", "", "D-2,Other"]
+
+
+@pytest.mark.unit
+class TestBooleanLabelsOnRead:
+    """A boolean cell is matched the way the UDF definition is: trimmed, any case."""
+
+    def test_labels_and_excel_booleans_map_to_true_and_false(
+        self,
+        config: ExcelDefectClientConfig,
+    ):
+        config.udfs = [
+            UserDefiendAttributes(
+                name="isOpen", column=2, type=ValueType.BOOLEAN, trueValue="yes", falseValue="no"
+            )
+        ]
+        df = pd.DataFrame({"isOpen": [" Yes", "YES", "no ", True, False, "True", "maybe", None]})
+
+        map_boolean_values(config, df)
+
+        assert df["isOpen"].tolist() == [
+            "true",
+            "true",
+            "false",
+            "true",
+            "false",
+            "true",
+            "maybe",
+            "",
+        ]

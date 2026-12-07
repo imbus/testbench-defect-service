@@ -24,6 +24,7 @@ from testbench_defect_service.models.defects import (
     Login,
     ProtocolCode,
     SyncContext,
+    UserDefinedFieldProperties,
     ValueType,
 )
 
@@ -1713,3 +1714,148 @@ class TestDefectIdNumbering:
         assert lines[1].endswith(",007")
         # Byte for byte, stray spaces included: this row was not the one being updated.
         assert lines[2] == "D-0002,Two,,Bob,2024-01-02 ,Other, Open,High,Bug,N/A"
+
+
+@pytest.mark.unit
+class TestControlFieldWithoutValues:
+    def test_any_value_is_accepted(
+        self,
+        syncable_config: ExcelDefectClientConfig,
+        sync_context: SyncContext,
+        defect: Defect,
+    ):
+        """An empty value list means 'not restricted', as in the legacy connector."""
+        syncable_config.control_fields[0].values = []
+        defect.status = "Triage"
+        client = ExcelDefectClient(syncable_config)
+
+        result = client.create_defect("demo", defect, sync_context)
+
+        assert result.value is not None
+        assert not result.protocol.generalErrors
+        lines = (syncable_config.excel_file_path / "demo" / "defects.csv").read_text("utf-8")
+        assert ",Triage," in lines.splitlines()[-1]
+
+
+@pytest.mark.unit
+class TestUserDefinedFieldUpdate:
+    @pytest.fixture
+    def udf_config(self, syncable_config: ExcelDefectClientConfig) -> ExcelDefectClientConfig:
+        (syncable_config.excel_file_path / "demo" / "defects.csv").write_text(
+            "id,title,references,reporter,lastEdited,description,status,priority,classification,"
+            "note\n"
+            "D-0001,One,,Alice,2024-01-01,Example,Open,High,Bug,keep me\n",
+            encoding="utf-8",
+        )
+        syncable_config.udfs = [
+            UserDefiendAttributes(name="note", column=10, type=ValueType.STRING)
+        ]
+        return syncable_config
+
+    def _note_after_update(
+        self, config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ) -> str:
+        protocol = ExcelDefectClient(config).update_defect("demo", "D-0001", defect, sync_context)
+        assert protocol.successes
+        lines = (config.excel_file_path / "demo" / "defects.csv").read_text("utf-8")
+        return lines.splitlines()[1].rsplit(",", 1)[1]
+
+    def test_a_value_without_content_keeps_the_cell(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        """TestBench sends no value for an attribute it does not hold - that is not 'clear it'."""
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="note", value=None)]
+
+        assert self._note_after_update(udf_config, sync_context, defect) == "keep me"
+
+    def test_an_empty_value_clears_the_cell(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="note", value="")]
+
+        assert self._note_after_update(udf_config, sync_context, defect) == ""
+
+    def test_a_value_replaces_the_cell(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="note", value="new")]
+
+        assert self._note_after_update(udf_config, sync_context, defect) == "new"
+
+
+@pytest.mark.unit
+class TestNumericCellsInWorkbooks:
+    @pytest.fixture
+    def xlsx_config(self, syncable_config: ExcelDefectClientConfig) -> ExcelDefectClientConfig:
+        project_path = syncable_config.excel_file_path / "demo"
+        (project_path / "defects.csv").unlink()
+        workbook = openpyxl.Workbook()
+        worksheet = workbook.active
+        assert worksheet is not None
+        worksheet.append(
+            [
+                *["id", "title", "refs", "reporter", "edited", "description"],
+                *["status", "prio", "cls", "effort", "note"],
+            ]
+        )
+        worksheet.append(
+            [
+                *["D-0001", "One", None, "Alice", "2024-01-01", "Example"],
+                *["Open", "High", "Bug", 3, "text"],
+            ]
+        )
+        workbook.save(project_path / "defects.xlsx")
+        syncable_config.file_type = ".xlsx"
+        syncable_config.udfs = [
+            UserDefiendAttributes(name="effort", column=10, type=ValueType.STRING),
+            UserDefiendAttributes(name="note", column=11, type=ValueType.STRING),
+        ]
+        return syncable_config
+
+    def _cells(self, config: ExcelDefectClientConfig, row: int) -> list[object]:
+        workbook = openpyxl.load_workbook(config.excel_file_path / "demo" / "defects.xlsx")
+        worksheet = workbook.active
+        assert worksheet is not None
+        return [cell.value for cell in worksheet[row]]
+
+    def test_a_number_written_to_a_numeric_cell_stays_a_number(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [
+            UserDefinedFieldProperties(name="effort", value="5"),
+            UserDefinedFieldProperties(name="note", value="7"),
+        ]
+
+        protocol = ExcelDefectClient(xlsx_config).update_defect(
+            "demo", "D-0001", defect, sync_context
+        )
+
+        assert protocol.successes
+        cells = self._cells(xlsx_config, 2)
+        assert cells[0] == "D-0001"
+        # Excel would otherwise flag "5" as a number stored as text and not sum it.
+        assert cells[9] == 5
+        assert isinstance(cells[9], int)
+        # A text column stays text, even for a value that looks like a number.
+        assert cells[10] == "7"
+
+    def test_text_in_a_numeric_cell_is_written_as_text(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="effort", value="about 5")]
+
+        ExcelDefectClient(xlsx_config).update_defect("demo", "D-0001", defect, sync_context)
+
+        assert self._cells(xlsx_config, 2)[9] == "about 5"
+
+    def test_a_new_row_follows_the_number_format_of_the_row_above(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        defect.userDefinedFields = [UserDefinedFieldProperties(name="effort", value="2.5")]
+
+        result = ExcelDefectClient(xlsx_config).create_defect("demo", defect, sync_context)
+
+        assert result.value is not None
+        cells = self._cells(xlsx_config, 3)
+        assert cells[0] == "D-0002"
+        assert cells[9] == 2.5

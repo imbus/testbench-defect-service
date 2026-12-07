@@ -503,8 +503,11 @@ def create_defect_data_frame(
 
     if defect.userDefinedFields:
         for udf in defect.userDefinedFields:
-            if udf.value is not None or udf.name not in defect_info_data_frame.columns:
-                defect_info_data_frame[udf.name] = _cell_for_optional_field(udf.value)
+            # `None` leaves the cell as it is; only an empty string empties it. TestBench sends
+            # `null` for a checkbox attribute it has no string for, and writing that as an
+            # empty cell cleared the value from Excel on every update.
+            if udf.value is not None:
+                defect_info_data_frame[udf.name] = udf.value
 
     return defect_info_data_frame
 
@@ -721,7 +724,9 @@ def validate_control_fields(
         if logical is None:
             continue
         value = getattr(defect, logical)
-        if value not in control_field.values:
+        # A control field without values accepts any value, as documented; `values=[]` is
+        # also the default, so without this check it refused every create and update.
+        if control_field.values and value not in control_field.values:
             protocol.add_error(
                 key=control_field.name,
                 message=(
