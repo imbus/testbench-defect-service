@@ -66,6 +66,13 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Fixed
 
+- Excel client: in a `.csv`, `.tsv` or `.txt` file, a blank line no longer makes an update
+  or delete hit the wrong defect. With data from line 3 and line 2 blank, deleting the
+  first defect deleted the second one. Blank lines now count as lines everywhere, as they
+  do in `.xlsx` files, and every write keeps them instead of removing all blank lines from
+  the file. A short row keeps its length and the file keeps its line endings.
+  If a file has blank lines above the header, `defects_data_header_line` and
+  `defects_data_starting_line` must now count them.
 - Excel client: boolean attributes without `trueValue` / `falseValue` now use `true` /
   `false` as documented. Before, `true` was written as an empty cell and every cell was
   read as `false`.

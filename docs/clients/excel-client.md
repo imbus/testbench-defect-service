@@ -167,7 +167,9 @@ values        = ["open", "in_progress", "closed"]
 
 The `id` column is mandatory: if the configured column number lies outside the file, the import fails. Missing optional columns produce a warning and the field stays empty.
 
-An empty row — one where every configured column is blank — is skipped during import and reported as a single warning per synchronization. Empty rows are kept in the file: they are not removed when defects are created, updated or deleted.
+An empty row — one where every configured column is blank — is skipped during import and reported as a single warning per synchronization. Empty rows are kept in the file: they are not removed when defects are created, updated or deleted. In `.csv`, `.tsv` and `.txt` files this includes a completely blank line.
+
+`defects_data_header_line` and `defects_data_starting_line` are line numbers as Excel or a text editor shows them, so blank lines count. In a file whose header is on line 1, whose line 2 is blank and whose data starts on line 3, set `defects_data_starting_line = 3`.
 
 A row the service cannot identify — one that has content but no defect ID, or one whose ID is also used by another row — is reported as an import error and skipped, while every other defect in the file still synchronizes. Such a row is never silently dropped: the report is what keeps a skipped row from quietly losing a defect. Like empty rows, these rows stay in the file untouched by later creates, updates and deletes, so they remain available to repair.
 
