@@ -19,34 +19,40 @@ from testbench_defect_service.clients.excel.config import (
     is_sync_hook_key,
     xls_access_problem,
 )
+from testbench_defect_service.clients.excel.dates import (
+    from_local_wall_time,
+    to_python_datetime_format,
+)
 from testbench_defect_service.clients.excel.file_utils import (
     delete_defect_row,
     read_data_frame_from_file_path,
     write_defect_row,
 )
+from testbench_defect_service.clients.excel.ids import (
+    describe_ambiguous_id,
+    describe_duplicated_id_rows,
+    duplicated_ids,
+    first_defect_number,
+    next_defect_id,
+)
 from testbench_defect_service.clients.excel.locking import lock_defect_file
 from testbench_defect_service.clients.excel.utils import (
     add_general_warning_once,
     boolean_udf_labels,
-    check_defect_transitions,
-    check_imported_row,
-    check_user_defined_fields,
     defect_row_values,
-    describe_ambiguous_id,
-    describe_duplicated_id_rows,
     describe_write_error,
-    duplicated_ids,
-    first_defect_number,
-    from_local_wall_time,
     is_blank_row,
     keep_shortened_cells,
-    next_defect_id,
     optional_row_value,
     parse_boolean_udf_value,
     row_limit_problem,
     row_value,
     split_references,
-    to_python_datetime_format,
+)
+from testbench_defect_service.clients.excel.validation import (
+    check_defect_transitions,
+    check_imported_row,
+    check_user_defined_fields,
     validate_control_fields,
 )
 from testbench_defect_service.clients.utils import (

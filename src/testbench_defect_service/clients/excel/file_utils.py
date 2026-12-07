@@ -14,21 +14,25 @@ import pandas as pd
 from openpyxl.cell.cell import MergedCell
 
 from testbench_defect_service.clients.excel.config import ExcelDefectClientConfig
-from testbench_defect_service.clients.excel.file_security import replace_keeping_security
-from testbench_defect_service.clients.excel.utils import (
-    _format_last_edited,
-    boolean_udf_labels,
-    coerce_cell_to_string,
-    get_column_mapping_for_config,
-    get_visible_sheets,
-    is_blank_cell,
-    parse_boolean_udf_value,
-    resolve_delimited_separator,
-    resolve_sheet_name,
-    resolve_visible_sheet_name,
+from testbench_defect_service.clients.excel.dates import (
+    format_last_edited,
     to_excel_number_format,
     to_local_wall_time,
     to_python_datetime_format,
+)
+from testbench_defect_service.clients.excel.file_security import replace_keeping_security
+from testbench_defect_service.clients.excel.headers import (
+    get_column_mapping_for_config,
+    get_visible_sheets,
+    resolve_delimited_separator,
+    resolve_sheet_name,
+    resolve_visible_sheet_name,
+)
+from testbench_defect_service.clients.excel.utils import (
+    boolean_udf_labels,
+    coerce_cell_to_string,
+    is_blank_cell,
+    parse_boolean_udf_value,
 )
 from testbench_defect_service.log import logger
 from testbench_defect_service.models.defects import Protocol, ProtocolCode, SyncContext, ValueType
@@ -387,7 +391,7 @@ def _cell_value(
     """Turn one logical value into what its cell should hold."""
     if isinstance(value, datetime):
         if as_text:
-            return _format_last_edited(value, config)
+            return format_last_edited(value, config)
         return to_local_wall_time(value)
     if is_blank_cell(value):
         return ""

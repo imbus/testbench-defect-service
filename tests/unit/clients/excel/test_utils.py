@@ -13,24 +13,32 @@ from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
     Transition,
 )
-from testbench_defect_service.clients.excel.utils import (
-    add_general_warning_once,
-    check_defect_transitions,
-    coerce_cell_to_string,
-    create_defect_data_frame,
+from testbench_defect_service.clients.excel.dates import (
+    to_python_datetime_format,
+)
+from testbench_defect_service.clients.excel.headers import (
     get_column_mapping_for_config,
     get_visible_sheets,
-    is_blank_cell,
-    is_blank_row,
-    logical_field_names,
-    next_defect_id,
-    optional_row_value,
-    parse_boolean_udf_value,
     resolve_sheet_name,
     resolve_visible_sheet_name,
+)
+from testbench_defect_service.clients.excel.ids import (
+    next_defect_id,
+)
+from testbench_defect_service.clients.excel.utils import (
+    add_general_warning_once,
+    coerce_cell_to_string,
+    create_defect_data_frame,
+    is_blank_cell,
+    is_blank_row,
+    optional_row_value,
+    parse_boolean_udf_value,
     row_value,
     split_references,
-    to_python_datetime_format,
+)
+from testbench_defect_service.clients.excel.validation import (
+    check_defect_transitions,
+    logical_field_names,
     validate_control_fields,
 )
 from testbench_defect_service.models.defects import (
@@ -435,7 +443,7 @@ class TestResolveVisibleSheetName:
 
         with (
             patch(
-                "testbench_defect_service.clients.excel.utils.get_visible_sheets",
+                "testbench_defect_service.clients.excel.headers.get_visible_sheets",
                 return_value=[],
             ),
             pytest.raises(ValueError, match="No visible worksheets"),

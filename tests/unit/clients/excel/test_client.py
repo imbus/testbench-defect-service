@@ -16,7 +16,10 @@ from testbench_defect_service.clients.excel.config import (
     Transition,
     UserDefinedAttributeConfig,
 )
-from testbench_defect_service.clients.excel.utils import _SHEET_ROW_LIMITS, row_limit_problem
+from testbench_defect_service.clients.excel.utils import (
+    _SHEET_ROW_LIMITS,
+    row_limit_problem,
+)
 from testbench_defect_service.clients.utils import HookResult
 from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.models.config import PhaseCommands, SyncCommandConfig

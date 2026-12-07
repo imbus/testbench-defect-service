@@ -19,7 +19,9 @@ from testbench_defect_service.clients.excel.file_utils import (
     read_data_frame_from_file_path,
     write_defect_row,
 )
-from testbench_defect_service.clients.excel.utils import is_blank_row
+from testbench_defect_service.clients.excel.utils import (
+    is_blank_row,
+)
 from testbench_defect_service.models.defects import Protocol, SyncContext, ValueType
 
 _MODULE = "testbench_defect_service.clients.excel.file_utils"
