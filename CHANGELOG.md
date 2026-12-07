@@ -37,7 +37,20 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   and the cell is left alone when other defects are written.
 - Sync hooks: a hook can be a command line with its own arguments, and the Excel client
   replaces `%1` with the path of the project's defect file — the form the legacy connector
-  used. A bare script path still receives the project name and the sync type.
+  used. A bare script path still receives the project name and the sync type. `%1` is
+  replaced inside an argument too (`--file=%1`).
+- **Breaking:** a failed sync hook now fails the sync. `sync/before` and `sync/after`
+  answer `424 Failed Dependency` with the errors in `protocol`, instead of `200` with the
+  errors in the protocol. TestBench took the `200` for success and synced against a defect
+  file that the pre-sync hook had not checked out or refreshed. Applies to all clients.
+- **Breaking (security):** the Excel client refuses sync hooks from a `<Project>.properties`
+  file in the data folder. Requests for that project fail until the `presync.*` or
+  `postsync.*` keys are moved to `[…projects.<name>.commands]` in the service configuration.
+  Whoever could write to the data folder could otherwise run a script under the service
+  account.
+- Sync hooks: the Excel client looks up the defect file only when a hook asks for it with
+  `%1`. A project folder it cannot read no longer fails `sync/before` and `sync/after`
+  with an HTTP 500.
 
 ### Added
 
@@ -45,6 +58,10 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   `status.controlfield.name` are read, from a `.properties` file and by `migrate`.
 - Excel client: creating a defect fails with an error when the next number no longer fits
   into `defect_id_digit_numbers`, instead of handing out a longer ID.
+- Sync hooks: `commands.timeout_seconds` (default 600). A hook still running then is
+  stopped together with every process it started, and the sync fails.
+- Sync hooks: what a hook prints to stdout and stderr is written to the log, shortened to
+  4000 characters per stream.
 
 ### Fixed
 

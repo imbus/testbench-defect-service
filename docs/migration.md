@@ -243,12 +243,15 @@ The only prompt is for the **service credentials**; everything else comes from t
 | **Transitions** | Checked for the status field only. | Can be configured for any control field. |
 | **Deleting a defect** | Not supported. | The defect's row is removed from the file. |
 | **Timestamps** | Local time of the server. | The same: a value without a time zone is the local time of the machine running the service. |
-| **Sync commands** | Any executable. | The script must be a `.bat`, `.sh` or `.exe` file. |
+| **Sync commands** | Any executable. | The script must be a `.bat`, `.sh` or `.exe` file. It is stopped after `timeout_seconds` (default 600). As before, a failed hook fails the sync. |
+| **Where sync commands are set** | In `ExcelWrapper.properties` only. | In the service configuration, globally or per project (`[…client_config.projects.<name>.commands]`). A `<Project>.properties` file in the data folder containing a `presync.*` or `postsync.*` key is refused. |
 
 :::tip[Per-project properties files]
 A `<Project>.properties` file next to the project's data directory does not need migrating. The
 Excel client reads it at runtime and accepts the legacy key spelling there too — see
 [`<Project>.properties` beside the data](clients/excel-client.md#projectproperties-beside-the-data).
+There is one exception: if the file sets `presync.*` or `postsync.*` commands, move them to the
+project's `commands` table in `config.toml`. The service refuses sync hooks from project files.
 :::
 
 ---

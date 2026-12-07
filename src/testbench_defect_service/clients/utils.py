@@ -1,8 +1,16 @@
+import contextlib
+import locale
+import logging
+import os
 import shlex
+import signal
 import subprocess
 import sys
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from pydantic import BaseModel
 
@@ -18,7 +26,9 @@ except ImportError:
     pass
 
 from testbench_defect_service.clients.abstract_client import AbstractDefectClient
+from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.log import logger
+from testbench_defect_service.models.config import DEFAULT_HOOK_TIMEOUT_SECONDS
 from testbench_defect_service.utils.import_utils import (
     get_project_root,
     import_class_from_file_path,
@@ -232,111 +242,231 @@ def execute_sync_hook(
     sync_type: str,
     hook_type: str,
     commands: Any,
-    defect_file: Path | None = None,
+    find_defect_file: Callable[[], Path | None] | None = None,
 ) -> Protocol:
     """Execute a pre-sync or post-sync hook command.
 
     A hook configured as a bare script path is called with the project name and the sync
-    type. One configured with its own arguments is called with exactly those, a `%1` among
-    them standing for *defect_file* - which is how the legacy connectors ran their hooks.
+    type. One configured with its own arguments is called with exactly those, every `%1` in
+    them standing for the project's defect file - which is how the legacy connectors ran their
+    hooks. *find_defect_file* is only called when an argument asks for the file, so a hook
+    that does not need it never depends on the project folder being readable.
+
+    Returns:
+        The protocol of a hook that ran successfully, or of a sync without a hook.
+
+    Raises:
+        SyncHookError: When a configured hook cannot be run, fails or times out. The sync
+            must not go on then: a pre-sync hook typically checks out or refreshes the file
+            the sync is about to read.
     """
-    logger.debug(f"Executing {hook_type} hook for project '{project}' with sync type: {sync_type}")
+    protocol = _run_sync_hook(project, sync_type, hook_type, commands, find_defect_file)
+    if protocol.generalErrors:
+        message = " ".join(error.message for error in protocol.generalErrors if error.message)
+        raise SyncHookError(message or f"{hook_type.capitalize()} hook failed.", protocol)
+    return protocol
+
+
+def _run_sync_hook(  # noqa: PLR0911
+    project: str,
+    sync_type: str,
+    hook_type: str,
+    commands: Any,
+    find_defect_file: Callable[[], Path | None] | None,
+) -> Protocol:
+    logger.debug(
+        "Executing %s hook for project '%s' with sync type: %s", hook_type, project, sync_type
+    )
     protocol = Protocol()
+    label = hook_type.capitalize()
 
     hook_commands = getattr(commands, hook_type, None)
     command_str = getattr(hook_commands, sync_type, None) if hook_commands else None
 
     if not command_str or not command_str.strip():
-        logger.debug(f"No {hook_type} command configured for project '{project}'")
+        logger.debug("No %s command configured for project '%s'", hook_type, project)
         protocol.add_success(
             key=str(project),
             protocol_code=ProtocolCode.PUBLISH_SUCCESS,
-            message=f"{hook_type.capitalize()} hook acknowledged; no command configured.",
+            message=f"{label} hook acknowledged; no command configured.",
         )
         return protocol
 
     try:
         command_parts = split_hook_command(command_str)
     except ValueError as exc:
-        logger.warning(f"{hook_type} hook command could not be parsed: {command_str} ({exc})")
+        logger.warning("%s hook command could not be parsed: %s (%s)", hook_type, command_str, exc)
         protocol.add_general_error(
             protocol_code=ProtocolCode.PUBLISH_ERROR,
-            message=f"{hook_type.capitalize()} hook command could not be parsed: {exc}.",
+            message=f"{label} hook command could not be parsed: {exc}.",
         )
         return protocol
 
     command_path = Path(command_parts[0])
     arguments = command_parts[1:] or [project, sync_type]
-    if any(argument.strip() == DEFECT_FILE_PLACEHOLDER for argument in arguments):
+    if command_parts[1:] and any(DEFECT_FILE_PLACEHOLDER in argument for argument in arguments):
+        defect_file = find_defect_file() if find_defect_file else None
         if defect_file is None:
             logger.warning(
-                f"{hook_type} hook '{command_path.name}' expects the defect file "
-                f"({DEFECT_FILE_PLACEHOLDER}), but project '{project}' has none"
+                "%s hook '%s' expects the defect file (%s), but project '%s' has none",
+                hook_type,
+                command_path.name,
+                DEFECT_FILE_PLACEHOLDER,
+                project,
             )
             protocol.add_general_error(
                 protocol_code=ProtocolCode.PUBLISH_ERROR,
                 message=(
-                    f"{hook_type.capitalize()} hook '{command_path.name}' expects the defect "
-                    f"file ({DEFECT_FILE_PLACEHOLDER}), but none was found for project "
-                    f"'{project}'."
+                    f"{label} hook '{command_path.name}' expects the defect file "
+                    f"({DEFECT_FILE_PLACEHOLDER}), but none was found for project '{project}'."
                 ),
             )
             return protocol
         arguments = [
-            str(defect_file) if argument.strip() == DEFECT_FILE_PLACEHOLDER else argument
-            for argument in arguments
+            argument.replace(DEFECT_FILE_PLACEHOLDER, str(defect_file)) for argument in arguments
         ]
-    logger.debug(f"Validating {hook_type} hook command: {command_path}")
 
-    # Validate command file extension
     if command_path.suffix.lower() not in HOOK_EXTENSIONS:
-        logger.warning(f"{hook_type} hook '{command_path.name}' has unsupported file extension")
+        logger.warning("%s hook '%s' has unsupported file extension", hook_type, command_path.name)
         protocol.add_general_error(
             protocol_code=ProtocolCode.PUBLISH_ERROR,
             message=(
-                f"{hook_type.capitalize()} hook '{command_path.name}' has an unsupported "
+                f"{label} hook '{command_path.name}' has an unsupported "
                 f"file extension '{command_path.suffix}'; expected .bat, .sh or .exe."
             ),
         )
         return protocol
 
-    # Check if command exists
     if not command_path.exists():
-        logger.warning(f"{hook_type} hook command file does not exist: {command_path}")
+        logger.warning("%s hook command file does not exist: %s", hook_type, command_path)
         protocol.add_general_error(
             protocol_code=ProtocolCode.PUBLISH_ERROR,
-            message=f"{hook_type.capitalize()} hook command not found: {command_path}.",
+            message=f"{label} hook command not found: {command_path}.",
         )
         return protocol
 
-    # Execute command
-    logger.info(f"Executing {hook_type} hook command: {command_path}")
+    timeout = getattr(commands, "timeout_seconds", DEFAULT_HOOK_TIMEOUT_SECONDS)
+    logger.info("Executing %s hook command: %s", hook_type, command_path)
     try:
-        subprocess.run([str(command_path), *arguments], check=True)
-        logger.info(f"{hook_type} hook '{command_path.name}' executed successfully")
+        result = _run_hook_process([str(command_path), *arguments], timeout)
+    except OSError as exc:
+        logger.error("%s hook '%s' could not be executed: %s", hook_type, command_path.name, exc)
+        protocol.add_general_error(
+            protocol_code=ProtocolCode.PUBLISH_ERROR,
+            message=f"{label} hook '{command_path.name}' could not be executed: {exc}.",
+        )
+        return protocol
+
+    if result.timed_out:
+        _log_hook_output(logging.ERROR, hook_type, command_path.name, result)
+        logger.error(
+            "%s hook '%s' did not finish within %s seconds", hook_type, command_path.name, timeout
+        )
+        protocol.add_general_error(
+            protocol_code=ProtocolCode.PUBLISH_ERROR,
+            message=(
+                f"{label} hook '{command_path.name}' did not finish within {timeout:g} seconds "
+                "and was stopped."
+            ),
+        )
+    elif result.returncode != 0:
+        _log_hook_output(logging.ERROR, hook_type, command_path.name, result)
+        logger.error(
+            "%s hook '%s' failed with return code %s",
+            hook_type,
+            command_path.name,
+            result.returncode,
+        )
+        protocol.add_general_error(
+            protocol_code=ProtocolCode.PUBLISH_ERROR,
+            message=(
+                f"{label} hook '{command_path.name}' failed with return code {result.returncode}."
+            ),
+        )
+    else:
+        _log_hook_output(logging.INFO, hook_type, command_path.name, result)
+        logger.info("%s hook '%s' executed successfully", hook_type, command_path.name)
         protocol.add_success(
             key=str(project),
             protocol_code=ProtocolCode.PUBLISH_SUCCESS,
-            message=(f"{hook_type.capitalize()} hook '{command_path.name}' executed successfully."),
-        )
-    except subprocess.CalledProcessError as exc:
-        logger.error(
-            f"{hook_type} hook '{command_path.name}' failed with return code {exc.returncode}"
-        )
-        protocol.add_general_error(
-            protocol_code=ProtocolCode.PUBLISH_ERROR,
-            message=(
-                f"{hook_type.capitalize()} hook '{command_path.name}'"
-                f" failed with return code {exc.returncode}."
-            ),
-        )
-    except OSError as exc:
-        logger.error(f"{hook_type} hook '{command_path.name}' could not be executed: {exc}")
-        protocol.add_general_error(
-            protocol_code=ProtocolCode.PUBLISH_ERROR,
-            message=(
-                f"{hook_type.capitalize()} hook '{command_path.name}' could not be executed: {exc}."
-            ),
+            message=f"{label} hook '{command_path.name}' executed successfully.",
         )
 
     return protocol
+
+
+@dataclass(frozen=True)
+class HookResult:
+    returncode: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+
+
+def _run_hook_process(command: list[str], timeout: float) -> HookResult:
+    """Run *command*, stopping it together with everything it started after *timeout*.
+
+    Output goes to temporary files, not pipes: a process the hook leaves behind would keep a
+    pipe open, and reading it to the end would then wait for that process instead of the hook.
+
+    Raises:
+        OSError: When the command cannot be started.
+    """
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=sys.platform != "win32",
+        )
+        timed_out = False
+        try:
+            returncode: int | None = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_process_tree(process)
+            returncode = process.wait()
+        return HookResult(
+            returncode=returncode,
+            stdout=_read_hook_output(stdout),
+            stderr=_read_hook_output(stderr),
+            timed_out=timed_out,
+        )
+
+
+def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
+    if sys.platform == "win32":
+        # `/T` takes the children along: killing the shell of a .bat leaves them running.
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+def _read_hook_output(stream: IO[bytes]) -> str:
+    stream.seek(0)
+    return stream.read().decode(locale.getpreferredencoding(False), errors="replace")
+
+
+#: Characters of a hook's stdout and of its stderr that make it into the log.
+_HOOK_OUTPUT_LOG_LIMIT = 4000
+
+
+def _log_hook_output(level: int, hook_type: str, script_name: str, result: HookResult) -> None:
+    """Log what a hook printed, so a failed or tampered hook can be traced afterwards."""
+    for stream, output in (("stdout", result.stdout), ("stderr", result.stderr)):
+        text = output.strip()
+        if not text:
+            continue
+        if len(text) > _HOOK_OUTPUT_LOG_LIMIT:
+            text = text[:_HOOK_OUTPUT_LOG_LIMIT] + " ... (truncated)"
+        logger.log(level, "%s hook '%s' %s:\n%s", hook_type, script_name, stream, text)

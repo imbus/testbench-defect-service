@@ -17,6 +17,17 @@ components:
       scheme: basic
 
   schemas:
+    SyncHookError:
+      type: object
+      properties:
+        description:
+          type: string
+        status:
+          type: integer
+        message:
+          type: string
+        protocol:
+          $ref: "#/components/schemas/Protocol"
     Login:
       type: object
       required: [username, password]
@@ -648,6 +659,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Protocol"
+        "424":
+          description: >-
+            The configured hook could not be run, failed or timed out. The sync must not
+            go on; `protocol` holds the errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncHookError"
 
   /projects/{project}/sync/after:
     post:
@@ -680,6 +699,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Protocol"
+        "424":
+          description: >-
+            The configured hook could not be run, failed or timed out. The sync must not
+            go on; `protocol` holds the errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncHookError"
 
   /supports-changes-timestamps:
     get:

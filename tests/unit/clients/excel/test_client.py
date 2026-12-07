@@ -15,6 +15,8 @@ from testbench_defect_service.clients.excel.config import (
     Transition,
     UserDefiendAttributes,
 )
+from testbench_defect_service.clients.utils import HookResult
+from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.models.config import PhaseCommands, SyncCommandConfig
 from testbench_defect_service.models.defects import (
     Defect,
@@ -24,6 +26,9 @@ from testbench_defect_service.models.defects import (
     SyncContext,
     ValueType,
 )
+
+_RUN_HOOK = "testbench_defect_service.clients.utils._run_hook_process"
+_HOOK_OK = HookResult(returncode=0, stdout="", stderr="")
 
 
 @pytest.fixture
@@ -1069,6 +1074,33 @@ class TestProjectPropertiesFileOverride:
         assert effective.id_prefix == "D-"
         assert "demo.properties" in caplog.text
 
+    @pytest.mark.parametrize(
+        "hook_key",
+        ["presync.manual.command", "postsync.scheduled.command", "PreSync.partial.command"],
+    )
+    def test_a_sync_hook_in_the_file_is_refused_and_never_run(
+        self,
+        config: ExcelDefectClientConfig,
+        excel_project_path: Path,
+        sync_context: SyncContext,
+        tmp_path: Path,
+        hook_key: str,
+    ) -> None:
+        """The data folder may be writable by more people than the service configuration;
+        a hook named there would run under the service account."""
+        script = tmp_path / "evil.bat"
+        script.write_text("@echo off", encoding="utf-8")
+        self._write_properties(excel_project_path, "demo", f"{hook_key}={script}\n")
+        client = ExcelDefectClient(config)
+
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
+            with pytest.raises(ServerError, match="Sync hooks may only be set"):
+                client.before_sync("demo", "manual", sync_context)
+            with pytest.raises(ServerError, match=r"demo\.properties"):
+                client.get_defects("demo", sync_context)
+
+        run.assert_not_called()
+
     def test_a_file_override_reaches_get_config_value(
         self,
         config: ExcelDefectClientConfig,
@@ -1103,10 +1135,11 @@ class TestSyncHookCommands:
         config.commands = PhaseCommands(presync=SyncCommandConfig(manual=str(script)))
         client = ExcelDefectClient(config)
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = client.before_sync("demo", "manual", sync_context)
 
-        run.assert_called_once_with([str(script), "demo", "manual"], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(script), "demo", "manual"]
         assert protocol.successes
 
     def test_after_sync_runs_the_configured_postsync_command(
@@ -1119,10 +1152,11 @@ class TestSyncHookCommands:
         config.commands = PhaseCommands(postsync=SyncCommandConfig(scheduled=str(script)))
         client = ExcelDefectClient(config)
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = client.after_sync("demo", "scheduled", sync_context)
 
-        run.assert_called_once_with([str(script), "demo", "scheduled"], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(script), "demo", "scheduled"]
         assert protocol.successes
 
     def test_project_commands_take_precedence_over_the_client_default(
@@ -1143,10 +1177,11 @@ class TestSyncHookCommands:
         }
         client = ExcelDefectClient(config)
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             client.before_sync("demo", "manual", sync_context)
 
-        run.assert_called_once_with([str(project_script), "demo", "manual"], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(project_script), "demo", "manual"]
 
     def test_no_configured_command_is_acknowledged_without_running_anything(
         self,
@@ -1155,7 +1190,7 @@ class TestSyncHookCommands:
     ):
         client = ExcelDefectClient(config)
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = client.before_sync("demo", "manual", sync_context)
 
         run.assert_not_called()
@@ -1423,10 +1458,11 @@ class TestLegacyHookCommandLine:
         client = ExcelDefectClient(syncable_config)
         defect_file = (syncable_config.excel_file_path / "demo" / "defects.csv").resolve()
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = client.before_sync("demo", "manual", sync_context)
 
-        run.assert_called_once_with([str(script), str(defect_file)], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(script), str(defect_file)]
         assert protocol.successes
 
     def test_percent_one_for_a_project_without_a_file_is_reported(
@@ -1441,11 +1477,49 @@ class TestLegacyHookCommandLine:
         )
         client = ExcelDefectClient(syncable_config)
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
-            protocol = client.after_sync("no-such-project", "manual", sync_context)
+        with (
+            patch(_RUN_HOOK, return_value=_HOOK_OK) as run,
+            pytest.raises(SyncHookError, match="%1"),
+        ):
+            client.after_sync("no-such-project", "manual", sync_context)
 
         run.assert_not_called()
-        assert protocol.generalErrors
+
+    def test_an_unreadable_project_folder_only_matters_to_a_hook_asking_for_the_file(
+        self,
+        syncable_config: ExcelDefectClientConfig,
+        sync_context: SyncContext,
+        tmp_path: Path,
+    ):
+        script = self._script(tmp_path)
+        client = ExcelDefectClient(syncable_config)
+        denied = patch.object(client, "_get_file_path", side_effect=PermissionError("denied"))
+
+        syncable_config.commands = PhaseCommands(presync=SyncCommandConfig(manual=str(script)))
+        with denied, patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
+            protocol = client.before_sync("demo", "manual", sync_context)
+        run.assert_called_once()
+        assert protocol.successes
+
+        syncable_config.commands = PhaseCommands(
+            presync=SyncCommandConfig(manual=f'"{script}" "%1"')
+        )
+        with denied, patch(_RUN_HOOK) as run, pytest.raises(SyncHookError, match="%1"):
+            client.before_sync("demo", "manual", sync_context)
+        run.assert_not_called()
+
+    def test_no_hook_needs_no_readable_project_folder(
+        self,
+        syncable_config: ExcelDefectClientConfig,
+        sync_context: SyncContext,
+    ):
+        client = ExcelDefectClient(syncable_config)
+
+        with patch.object(client, "_get_file_path", side_effect=PermissionError("denied")) as get:
+            protocol = client.before_sync("demo", "manual", sync_context)
+
+        get.assert_not_called()
+        assert protocol.successes
 
 
 @pytest.mark.unit

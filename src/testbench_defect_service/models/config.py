@@ -125,10 +125,20 @@ class SyncCommandConfig(BaseModel):
     )
 
 
+#: Seconds a sync hook may run before it is stopped and the sync fails.
+DEFAULT_HOOK_TIMEOUT_SECONDS = 600.0
+
+
 class PhaseCommands(BaseModel):
     presync: SyncCommandConfig | None = Field(
         default=None, description="Pre-sync hook scripts (run before a sync)"
     )
     postsync: SyncCommandConfig | None = Field(
         default=None, description="Post-sync hook scripts (run after a sync)"
+    )
+    timeout_seconds: float = Field(
+        default=DEFAULT_HOOK_TIMEOUT_SECONDS,
+        gt=0,
+        description="Seconds a hook may run before it is stopped and the sync fails",
+        json_schema_extra={"skip_if_wizard": True},
     )

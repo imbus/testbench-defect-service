@@ -8,6 +8,7 @@ from pydantic.fields import Field
 from testbench_defect_service.clients.jira.jira_oauth import (
     has_cached_refresh_token,
 )
+from testbench_defect_service.models.config import PhaseCommands
 
 # Canonical auth_type values for the two OAuth 2.0 flows. The descriptive
 # long forms below are accepted aliases; flow checks match by prefix so both
@@ -21,17 +22,6 @@ AUTH_OAUTH2_3LO_VALUES = (AUTH_OAUTH2_3LO, "oauth2 3LO (user account)")
 def is_oauth2(auth_type: str) -> bool:
     """Return whether *auth_type* is one of the OAuth 2.0 flows (2LO or 3LO)."""
     return auth_type.startswith((AUTH_OAUTH2_2LO, AUTH_OAUTH2_3LO))
-
-
-class SyncCommandConfig(BaseModel):
-    scheduled: str | None = Field(default=None, description="Scheduled command")
-    manual: str | None = Field(default=None, description="Manual command")
-    partial: str | None = Field(default=None, description="Partial command")
-
-
-class PhaseCommands(BaseModel):
-    presync: SyncCommandConfig | None = Field(default=None, description="Pre-sync commands")
-    postsync: SyncCommandConfig | None = Field(default=None, description="Post-sync commands")
 
 
 class JiraITBProjectConfig(BaseModel):
