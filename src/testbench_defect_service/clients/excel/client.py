@@ -27,11 +27,14 @@ from testbench_defect_service.clients.excel.utils import (
     add_general_warning_once,
     boolean_udf_labels,
     check_defect_transitions,
+    check_imported_row,
+    check_user_defined_fields,
     defect_row_values,
     describe_ambiguous_id,
     describe_duplicated_id_rows,
     describe_write_error,
     duplicated_ids,
+    first_defect_number,
     from_local_wall_time,
     is_blank_row,
     next_defect_id,
@@ -148,21 +151,12 @@ class ExcelDefectClient(AbstractDefectClient):
         if protocol.generalErrors:
             return ProtocolledDefectSet(value=[], protocol=protocol)
 
+        # No success entry for the read itself and no error for an empty table: TestBench
+        # lists every protocol key as a defect, so a success keyed by the project showed up
+        # as a defect named like it, and kept a sync with nothing but errors from counting
+        # as failed. A file with a header and no defects yet is the normal start of a project.
         defects = self._build_defects_from_dataframe(
             df, effective_config, sync_context, protocol, file_name=defect_path.name
-        )
-        if not defects:
-            protocol.add_general_error(
-                f"No defects were found in '{defect_path.name}' for project '{project}'.",
-                protocol_code=ProtocolCode.NO_DEFECT_FOUND,
-            )
-        protocol.add_success(
-            key=project,
-            message=(
-                f"Loaded {len(defects)} defect(s) from Excel file '{defect_path.name}' "
-                f"for project '{project}'."
-            ),
-            protocol_code=ProtocolCode.IMPORT_SUCCESS,
         )
         logger.info("Loaded %d Excel defects for project '%s'", len(defects), project)
         return ProtocolledDefectSet(value=defects, protocol=protocol)
@@ -399,6 +393,8 @@ class ExcelDefectClient(AbstractDefectClient):
             logger.error("Failed to create defect in project '%s': %s", target.project, exc)
             return ProtocolledString(value=None, protocol=protocol)
 
+        if not check_user_defined_fields(defect, target.config, new_defect_id, protocol):
+            return ProtocolledString(value=None, protocol=protocol)
         values = defect_row_values(defect, target.config, new_defect_id, protocol)
 
         try:
@@ -499,8 +495,11 @@ class ExcelDefectClient(AbstractDefectClient):
             )
             return protocol
 
-        if not check_defect_transitions(
-            defect, df.loc[row_idx], target.config, sync_context, protocol
+        if not (
+            check_defect_transitions(defect, df.loc[row_idx], target.config, sync_context, protocol)
+            and check_user_defined_fields(
+                defect, target.config, defect_id, protocol, current_row=df.loc[row_idx[0]]
+            )
         ):
             return protocol
         values = defect_row_values(defect, target.config, defect_id, protocol)
@@ -938,6 +937,7 @@ class ExcelDefectClient(AbstractDefectClient):
     ) -> list[DefectWithID]:
         defects: list[DefectWithID] = []
         first_data_row = config.defects_data_starting_line
+        first_number = first_defect_number(config)
         skipped_empty_rows = 0
         ambiguous_ids = self._report_ambiguous_ids(df, config, protocol)
 
@@ -960,22 +960,9 @@ class ExcelDefectClient(AbstractDefectClient):
                 continue
             if defect_id in ambiguous_ids:
                 continue
-
-            try:
-                defects.append(self._build_defect_from_row(row, config, sync_context, protocol))
-            except Exception as exc:
-                logger.warning(
-                    "Skipping invalid Excel defect '%s' at row %d: %s",
-                    defect_id,
-                    row_number,
-                    exc,
-                )
-                if protocol:
-                    protocol.add_error(
-                        key=defect_id,
-                        message=f"Skipping defect '{defect_id}' at row {row_number}: {exc}",
-                        protocol_code=ProtocolCode.IMPORT_ERROR,
-                    )
+            defect = self._import_row(row, row_number, config, sync_context, protocol, first_number)
+            if defect is not None:
+                defects.append(defect)
 
         if skipped_empty_rows and protocol:
             location = f" in '{file_name}'" if file_name else ""
@@ -986,6 +973,34 @@ class ExcelDefectClient(AbstractDefectClient):
             )
 
         return defects
+
+    def _import_row(  # noqa: PLR0913
+        self,
+        row: pd.Series,
+        row_number: int,
+        config: ExcelDefectClientConfig,
+        sync_context: SyncContext,
+        protocol: Protocol | None,
+        first_number: int,
+    ) -> DefectWithID | None:
+        """The defect a row holds, or None when the row is rejected (and the protocol says why)."""
+        defect_id = row_value(row, "id")
+        error, warning = check_imported_row(row, config, sync_context, row_number, first_number)
+        if error is None:
+            if warning and protocol:
+                protocol.add_warning(
+                    key=defect_id, message=warning, protocol_code=ProtocolCode.IMPORT_WARNING
+                )
+            try:
+                return self._build_defect_from_row(row, config, sync_context, protocol)
+            except Exception as exc:
+                error = f"Skipping defect '{defect_id}' at row {row_number}: {exc}"
+        logger.warning(error)
+        if protocol:
+            protocol.add_error(
+                key=defect_id, message=error, protocol_code=ProtocolCode.IMPORT_ERROR
+            )
+        return None
 
     def _build_defect_from_row(
         self,
@@ -1091,14 +1106,20 @@ class ExcelDefectClient(AbstractDefectClient):
         defect_id: str,
         protocol: Protocol | None = None,
     ) -> datetime:
-        if not raw_value:
-            if protocol:
-                protocol.add_warning(
-                    key=defect_id,
-                    message="Missing lastEdited value; using the current UTC timestamp.",
-                    protocol_code=ProtocolCode.IMPORT_WARNING,
-                )
+        """The time the row was last edited.
+
+        Raises:
+            ValueError: When the configured column is empty or holds no date. Standing in
+                the current time made the defect look freshly changed on every sync, so it
+                won over every change made in TestBench; the legacy connector rejected the
+                row, and so does this.
+        """
+        if config.lastedit_column_no <= 0:
+            # No column to read: there is no change time, and the client says so through
+            # `supports_changes_timestamps`.
             return datetime.now(timezone.utc)
+        if not raw_value:
+            raise ValueError("its last-edited cell is empty.")
 
         format_string = to_python_datetime_format(config.simple_date_format)
         format_mismatch_detected = False
@@ -1136,12 +1157,4 @@ class ExcelDefectClient(AbstractDefectClient):
                 )
             return from_local_wall_time(cast(datetime, parsed_fallback.to_pydatetime()))
 
-        if protocol:
-            protocol.add_warning(
-                key=defect_id,
-                message=(
-                    f"Invalid lastEdited value '{raw_value}'; using the current UTC timestamp."
-                ),
-                protocol_code=ProtocolCode.IMPORT_WARNING,
-            )
-        return datetime.now(timezone.utc)
+        raise ValueError(f"its last-edited value '{raw_value}' is not a date.")

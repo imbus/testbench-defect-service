@@ -13,6 +13,7 @@ from testbench_defect_service.clients.utils import (
 )
 from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.models.config import PhaseCommands, SyncCommandConfig
+from testbench_defect_service.models.defects import Protocol
 
 _RUN = "testbench_defect_service.clients.utils._run_hook_process"
 _OK = HookResult(returncode=0, stdout="", stderr="")
@@ -196,15 +197,16 @@ class TestExecuteSyncHook:
         with patch(_RUN, return_value=failed), pytest.raises(SyncHookError):
             execute_sync_hook("demo", "manual", "postsync", commands)
 
-    def test_no_command_for_the_sync_type_is_acknowledged(self, tmp_path: Path) -> None:
+    def test_no_command_for_the_sync_type_reports_nothing(self, tmp_path: Path) -> None:
         script = self._script(tmp_path)
 
         with patch(_RUN) as run:
             protocol = execute_sync_hook("demo", "scheduled", "presync", self._presync(str(script)))
 
         run.assert_not_called()
-        assert protocol.successes
-        assert not protocol.generalErrors
+        # TestBench lists every protocol key as a defect: an acknowledgement keyed by the
+        # project showed up as a defect named like it.
+        assert protocol == Protocol()
 
     def test_the_output_of_a_hook_is_logged_and_truncated(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

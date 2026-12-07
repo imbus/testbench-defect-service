@@ -21,6 +21,7 @@ from testbench_defect_service.models.defects import (
     Protocol,
     ProtocolCode,
     SyncContext,
+    ValueType,
 )
 
 
@@ -387,7 +388,7 @@ def resolve_sheet_name(
     return visible_sheets[0]
 
 
-def _first_defect_number(config: ExcelDefectClientConfig) -> int:
+def first_defect_number(config: ExcelDefectClientConfig) -> int:
     """The number the first defect gets when the file carries no id to continue from.
 
     Only this case consults the setting: a file that already has ids has its own numbering,
@@ -426,7 +427,7 @@ def next_defect_id(df: pd.DataFrame, config: ExcelDefectClientConfig) -> str:
         for id_val in df["id"]
         if (match := id_pattern.fullmatch(str(id_val).strip()))
     ]
-    next_number = max(numeric_ids) + 1 if numeric_ids else _first_defect_number(config)
+    next_number = max(numeric_ids) + 1 if numeric_ids else first_defect_number(config)
 
     digits = config.defect_id_digit_numbers
     if digits > 0 and next_number > 10**digits - 1:
@@ -708,6 +709,111 @@ def logical_field_for(control_field_name: str, sync_context: SyncContext) -> str
         if control_field_names_match(attribute, control_field_name):
             return logical
     return None
+
+
+def defect_id_pattern(config: ExcelDefectClientConfig) -> re.Pattern[str]:
+    """A valid defect id, as the legacy connector checked it: prefix, spaces, exact digit count.
+
+    The number is the first group.
+    """
+    digits = config.defect_id_digit_numbers
+    number = rf"\d{{{digits}}}" if digits > 0 else r"\d+"
+    return re.compile(rf"{re.escape(config.id_prefix)}\s*({number})")
+
+
+def check_imported_row(
+    row: pd.Series,
+    config: ExcelDefectClientConfig,
+    sync_context: SyncContext,
+    row_number: int,
+    first_number: int,
+) -> tuple[str | None, str | None]:
+    """Check a row before it is imported, as the legacy connector did.
+
+    Returns `(error, warning)`. A row with an error is not imported: an id that does not
+    follow the configured format, or a status, priority or classification outside the values
+    of its control field, would otherwise reach TestBench as if it were valid - the connector
+    rejected such rows with `IMPORT_ERROR`. The warning is for an id numbered below the
+    starting value, which the connector imported but pointed out.
+    """
+    defect_id = row_value(row, "id")
+    match = defect_id_pattern(config).fullmatch(defect_id)
+    if match is None:
+        digits = config.defect_id_digit_numbers
+        number = f"{digits} digit(s)" if digits > 0 else "a number"
+        return (
+            f"Skipping row {row_number}: defect id '{defect_id}' is not "
+            f"'{config.id_prefix}' followed by {number}.",
+            None,
+        )
+
+    for control_field in config.control_fields:
+        logical = logical_field_for(control_field.name, sync_context)
+        if logical is None or not control_field.values:
+            continue
+        value = row_value(row, logical)
+        if value not in control_field.values:
+            allowed = ", ".join(control_field.values)
+            return (
+                f"Skipping defect '{defect_id}' at row {row_number}: '{value}' is not a value "
+                f"of control field '{control_field.name}' ({allowed}).",
+                None,
+            )
+
+    if int(match.group(1)) < first_number:
+        return (
+            None,
+            f"Defect '{defect_id}' at row {row_number} is numbered below the starting value "
+            f"{first_number}.",
+        )
+    return None, None
+
+
+def check_user_defined_fields(
+    defect: Defect,
+    config: ExcelDefectClientConfig,
+    defect_id: str,
+    protocol: Protocol,
+    current_row: pd.Series | None = None,
+) -> bool:
+    """Check the attributes TestBench sends before they are written; False stops the write.
+
+    - An attribute the configuration does not know has no column. The rest of the defect is
+      written; a warning says the attribute was not.
+    - A required text attribute - `required` in the configuration, or marked as a must
+      field by TestBench - must end up with a value. One sent without a value keeps the cell
+      on update (*current_row*), so that cell counts; on create there is none. The legacy
+      connector refused such a defect, and so does this.
+    """
+    known = {udf.name: udf for udf in config.udfs}
+    for field in defect.userDefinedFields or []:
+        udf = known.get(field.name)
+        if udf is None:
+            protocol.add_warning(
+                key=defect_id,
+                message=(
+                    f"Attribute '{field.name}' is not configured for the Excel client, so it "
+                    "was not written."
+                ),
+                protocol_code=ProtocolCode.INVALID_ATTRIBUTES,
+            )
+            continue
+        if udf.type is not ValueType.STRING or not (udf.required or field.mustField):
+            continue
+        value = field.value
+        if value is None and current_row is not None:
+            value = row_value(current_row, udf.name)
+        if value is None or not value.strip():
+            protocol.add_error(
+                key=defect_id,
+                message=(
+                    f"Attribute '{field.name}' of defect '{defect_id}' is required but has no "
+                    "value."
+                ),
+                protocol_code=ProtocolCode.INVALID_ATTRIBUTES,
+            )
+            return False
+    return True
 
 
 def validate_control_fields(

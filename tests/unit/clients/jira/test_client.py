@@ -1420,14 +1420,14 @@ class TestSyncHookCommands:
         run.assert_called_once()
         assert run.call_args.args[0] == [str(project_script), "TEST", "manual"]
 
-    def test_no_configured_command_is_acknowledged_without_running_anything(
+    def test_no_configured_command_runs_nothing_and_reports_nothing(
         self, mock_jira_client_instance, sync_context
     ):
         with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = mock_jira_client_instance.before_sync("TEST", "manual", sync_context)
 
         run.assert_not_called()
-        assert "no command configured" in protocol.successes["TEST"][0].message
+        assert protocol == Protocol()
 
 
 @pytest.mark.unit
