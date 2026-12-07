@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import openpyxl
 import pytest
-from sanic import NotFound, ServerError
+from sanic import NotFound, SanicException, ServerError
 
 from testbench_defect_service.clients.excel.client import ExcelDefectClient
 from testbench_defect_service.clients.excel.config import (
@@ -2170,3 +2170,183 @@ class TestUserDefinedFieldsTestBenchSends:
         assert "major" not in written
         assert "severity" not in written
         assert written.splitlines()[2].endswith(",filled")
+
+
+@pytest.mark.unit
+class TestDeleteFromAWorkbook:
+    @pytest.fixture
+    def xlsx_config(self, syncable_config: ExcelDefectClientConfig) -> ExcelDefectClientConfig:
+        project_path = syncable_config.excel_file_path / "demo"
+        (project_path / "defects.csv").unlink()
+        workbook = openpyxl.Workbook()
+        worksheet = workbook.active
+        assert worksheet is not None
+        worksheet.append(["id", "title", "refs", "reporter", "edited", "description"])
+        for number in (1, 2, 3):
+            worksheet.append([f"D-000{number}", f"Defect {number}", None, "Alice", "2024-01-01"])
+        for row in worksheet.iter_rows(min_row=2):
+            row[6 - 1].value = "Example"
+        worksheet["G1"], worksheet["H1"], worksheet["I1"] = "status", "prio", "cls"
+        for row in range(2, 5):
+            worksheet[f"G{row}"], worksheet[f"H{row}"], worksheet[f"I{row}"] = "Open", "High", "Bug"
+        workbook.save(project_path / "defects.xlsx")
+        syncable_config.file_type = ".xlsx"
+        return syncable_config
+
+    def _max_row(self, config: ExcelDefectClientConfig) -> int:
+        workbook = openpyxl.load_workbook(config.excel_file_path / "demo" / "defects.xlsx")
+        worksheet = workbook.active
+        assert worksheet is not None
+        return int(worksheet.max_row)
+
+    def test_a_cleared_row_is_not_reported_on_later_syncs(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        """The empty row is what the delete left behind; warning about it on every sync
+        would only be noise."""
+        client = ExcelDefectClient(xlsx_config)
+
+        deleted = client.delete_defect("demo", "D-0002", defect, sync_context)
+        result = client.get_defects("demo", sync_context)
+
+        assert deleted.successes
+        assert self._max_row(xlsx_config) == 4
+        assert [d.id.root for d in result.value] == ["D-0001", "D-0003"]
+        assert result.protocol == Protocol()
+
+    def test_a_defect_created_after_a_delete_reads_back(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        client = ExcelDefectClient(xlsx_config)
+
+        client.delete_defect("demo", "D-0002", defect, sync_context)
+        created = client.create_defect("demo", defect, sync_context)
+        ids = [d.id.root for d in client.get_defects("demo", sync_context).value]
+
+        assert created.value == "D-0004"
+        assert ids == ["D-0001", "D-0003", "D-0004"]
+
+    def test_remove_mode_takes_the_row_out(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        xlsx_config.delete_mode = "remove"
+        client = ExcelDefectClient(xlsx_config)
+
+        client.delete_defect("demo", "D-0002", defect, sync_context)
+
+        assert self._max_row(xlsx_config) == 3
+        ids = [d.id.root for d in client.get_defects("demo", sync_context).value]
+        assert ids == ["D-0001", "D-0003"]
+
+    def test_a_project_file_can_choose_the_mode(
+        self, xlsx_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        (xlsx_config.excel_file_path / "demo" / "demo.properties").write_text(
+            "deleteMode=remove\n", encoding="utf-8"
+        )
+        client = ExcelDefectClient(xlsx_config)
+
+        client.delete_defect("demo", "D-0002", defect, sync_context)
+
+        assert self._max_row(xlsx_config) == 3
+
+
+@pytest.mark.unit
+class TestDefectNotFoundIsAWarning:
+    """TestBench's connector knows `DEFECT_NOT_FOUND` only as a warning."""
+
+    def test_on_update(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        protocol = ExcelDefectClient(syncable_config).update_defect(
+            "demo", "D-0099", defect, sync_context
+        )
+
+        assert not protocol.errors
+        assert _codes(protocol.warnings, "D-0099") == [ProtocolCode.DEFECT_NOT_FOUND]
+
+    def test_on_delete(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        protocol = ExcelDefectClient(syncable_config).delete_defect(
+            "demo", "D-0099", defect, sync_context
+        )
+
+        assert not protocol.errors
+        assert _codes(protocol.warnings, "D-0099") == [ProtocolCode.DEFECT_NOT_FOUND]
+
+
+@pytest.mark.unit
+class TestDetailViewSaysWhy:
+    def _write(self, config: ExcelDefectClientConfig, *rows: str) -> None:
+        (config.excel_file_path / "demo" / "defects.csv").write_text(
+            _HEADER + "".join(f"{row}\n" for row in rows), encoding="utf-8"
+        )
+
+    def test_an_id_used_twice_is_not_shown_as_one_of_them(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        self._write(
+            syncable_config,
+            "D-0001,One,,Alice,2024-01-01,Example,Open,High,Bug",
+            "D-0001,Two,,Alice,2024-01-01,Example,Open,High,Bug",
+        )
+
+        with pytest.raises(SanicException) as excinfo:
+            ExcelDefectClient(syncable_config).get_defect_extended("demo", "D-0001", sync_context)
+
+        assert excinfo.value.status_code == 409
+        assert "the same id is used at rows 2, 3" in str(excinfo.value)
+
+    def test_a_row_that_is_not_imported_says_why_and_where(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        self._write(
+            syncable_config,
+            "D-0001,One,,Alice,2024-01-01,Example,Open,High,Bug",
+            "D-0002,Two,,Alice,2024-01-01,Example,Rejected,High,Bug",
+        )
+
+        with pytest.raises(SanicException) as excinfo:
+            ExcelDefectClient(syncable_config).get_defect_extended("demo", "D-0002", sync_context)
+
+        assert excinfo.value.status_code == 422
+        assert "Rejected" in str(excinfo.value)
+        assert "row 3" in str(excinfo.value)
+
+
+@pytest.mark.unit
+def test_milliseconds_in_the_date_format_survive_a_round_trip(
+    syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+):
+    syncable_config.simple_date_format = "dd.MM.yyyy HH:mm:ss.SSS"
+    defect.lastEdited = datetime(2024, 5, 1, 10, 20, 30, 456000, tzinfo=timezone.utc)
+    client = ExcelDefectClient(syncable_config)
+
+    created = client.create_defect("demo", defect, sync_context)
+    by_id = {d.id.root: d for d in client.get_defects("demo", sync_context).value}
+
+    assert created.value is not None
+    assert by_id[created.value].lastEdited == defect.lastEdited
+
+
+@pytest.mark.unit
+def test_an_update_keeps_a_long_title_testbench_could_only_hold_shortened(
+    syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+):
+    long_title = "x" * 300
+    path: Path = syncable_config.excel_file_path / "demo" / "defects.csv"
+    path.write_text(
+        _HEADER + f"D-0001,{long_title},,Alice,2024-01-01,Example,Open,High,Bug\n",
+        encoding="utf-8",
+    )
+    client = ExcelDefectClient(syncable_config)
+    sent = client.get_defects("demo", sync_context).value[0]
+    assert sent.title is not None
+    assert len(sent.title) == 255
+    defect.title = sent.title
+
+    protocol = client.update_defect("demo", "D-0001", defect, sync_context)
+
+    assert protocol.successes
+    assert long_title in path.read_text("utf-8")

@@ -21,7 +21,23 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   the file as it was.
 - Excel client: a timestamp without a time zone is read and written as the local time of
   the machine running the service, as the legacy connector did, instead of as UTC. In an
-  `.xlsx` file the last-edited value is written as a real date cell.
+  `.xlsx` file the last-edited value is written as a real date cell. Coming from 0.4.0,
+  whose timestamps were UTC, run one full synchronization after the upgrade: until then the
+  times written by 0.4.0 are off by the machine's UTC offset, and changes can be missed.
+- Excel client: a delete empties the defect's row in an `.xlsx` workbook and leaves it in
+  place, instead of taking it out. openpyxl moved the rows below up without adjusting
+  formulas, merged cells or anything else referring to them. `delete_mode = "remove"`
+  (legacy spelling `deleteMode`, also per project) keeps the old behaviour. Delimited files
+  still lose the row. An empty row in such a workbook is no longer reported on every sync.
+- **Breaking:** `simple_date_format` is translated as a whole Java `SimpleDateFormat`
+  pattern: `M`, `MMM`, `MMMM`, `d`, `EEE`, `a`, `SSS` and quoted text `'...'` now work for
+  reading, writing and the Excel cell format alike. A letter without a translation stops the
+  service at startup; before, it was written into every date as it stood.
+- Excel client: `DEFECT_NOT_FOUND` on update and delete is a warning, as TestBench's
+  connector knows it, instead of an error.
+- Excel client: the detail view of a defect whose ID several rows use answers `409` and
+  names the rows, instead of `404`. A row that is not imported - an invalid status, say -
+  answers `422` with the reason and the row number.
 - Excel client: a real date cell in the last-edited column keeps its time of day. With a
   date-only `simple_date_format` such as `dd.MM.yyyy` the time used to be cut off, so a
   change made later on the day of the last sync looked older than the sync.
@@ -99,6 +115,9 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Fixed
 
+- Excel client: an update no longer cuts text longer than 255 characters in the file. Such
+  text reaches TestBench shortened to 252 characters plus `...`; sent back unchanged, it
+  used to replace the full text in the cell.
 - `.properties` files are read the way `java.util.Properties` read them, by `migrate` and by
   the service alike. `migrate` had its own parser: it ignored `\` escapes, so
   `C:\\scripts\\export.bat` migrated as written while the service read

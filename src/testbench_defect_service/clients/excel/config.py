@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from testbench_defect_service.clients.excel.date_format import parse_date_pattern
 from testbench_defect_service.log import logger
 from testbench_defect_service.models.config import PhaseCommands
 from testbench_defect_service.models.defects import ValueType
@@ -69,6 +70,17 @@ def _split_legacy_list(raw_value: Any, separator: str = ",") -> list[str]:
     if isinstance(raw_value, list):
         return [str(item).strip() for item in raw_value if str(item).strip()]
     return [part.strip() for part in str(raw_value).split(separator) if part.strip()]
+
+
+def check_date_format(value: str | None) -> str | None:
+    """Reject a `SimpleDateFormat` pattern that cannot be translated, when it is configured.
+
+    Unknown letters used to pass through untranslated and ended up as text in every date
+    written.
+    """
+    if value:
+        parse_date_pattern(value)
+    return value
 
 
 def normalize_file_type(value: Any) -> str | None:
@@ -415,6 +427,15 @@ _ESCAPE_FORMULAS_DESCRIPTION = (
 )
 
 
+DeleteMode = Literal["clear", "remove"]
+_DELETE_MODE_DESCRIPTION = (
+    "How a delete changes an .xlsx workbook. 'clear' empties the defect's row and leaves it in "
+    "place, so formulas, merged cells and references to the rows below keep pointing at the "
+    "right rows. 'remove' takes the row out and moves the rows below it up, which openpyxl "
+    "does without adjusting any of those. CSV, TSV and TXT files always lose the row."
+)
+
+
 class Transition(BaseModel):
     from_state: str
     to_state: str
@@ -518,6 +539,11 @@ class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
     def _normalize_file_type_field(cls, value: Any) -> str | None:
         return normalize_file_type(value)
 
+    @field_validator("simple_date_format")
+    @classmethod
+    def _check_simple_date_format(cls, value: str | None) -> str | None:
+        return check_date_format(value)
+
     defects_data_header_line: int | None = Field(
         default=None,
         validation_alias=AliasChoices("defects_data_header_line", "defects.header.line"),
@@ -541,6 +567,12 @@ class ProjectConfig(BaseModel, LegacyExcelConfigMixin):
         default=None,
         validation_alias=AliasChoices("escape_formulas", "escapeFormulas"),
         description=_ESCAPE_FORMULAS_DESCRIPTION,
+        json_schema_extra={"skip_if_wizard": True},
+    )
+    delete_mode: DeleteMode | None = Field(
+        default=None,
+        validation_alias=AliasChoices("delete_mode", "deleteMode"),
+        description=_DELETE_MODE_DESCRIPTION,
         json_schema_extra={"skip_if_wizard": True},
     )
     control_fields: list[ControlFields] | None = Field(
@@ -697,6 +729,11 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
     def _normalize_file_type_field(cls, value: Any) -> str | None:
         return normalize_file_type(value)
 
+    @field_validator("simple_date_format")
+    @classmethod
+    def _check_simple_date_format(cls, value: str | None) -> str | None:
+        return check_date_format(value)
+
     defects_data_header_line: int = Field(
         default=1,
         validation_alias=AliasChoices("defects_data_header_line", "defects.header.line"),
@@ -720,6 +757,12 @@ class ExcelDefectClientConfig(BaseModel, LegacyExcelConfigMixin):
         default=True,
         validation_alias=AliasChoices("escape_formulas", "escapeFormulas"),
         description=_ESCAPE_FORMULAS_DESCRIPTION,
+        json_schema_extra={"skip_if_wizard": True},
+    )
+    delete_mode: DeleteMode = Field(
+        default="clear",
+        validation_alias=AliasChoices("delete_mode", "deleteMode"),
+        description=_DELETE_MODE_DESCRIPTION,
         json_schema_extra={"skip_if_wizard": True},
     )
     control_fields: list[ControlFields] = Field(

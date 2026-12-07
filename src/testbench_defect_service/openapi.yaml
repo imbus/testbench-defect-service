@@ -611,6 +611,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DefectWithAttributes"
+        "404":
+          description: The project or the defect does not exist
+        "409":
+          description: Several rows carry the defect ID, so none of them is shown
+        "422":
+          description: The defect's row exists but is not imported; the message says why
 
   /projects/udfs:
     get:

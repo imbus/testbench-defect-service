@@ -262,7 +262,8 @@ The only prompt is for the **service credentials**; everything else comes from t
 | **`.xls` files** | Read and written. | Read only, and only as a decision: `fileType=.xls` needs `readonly = true`, otherwise the service does not start. To sync both ways, convert the workbooks — `migrate --xls-mode convert`, or [`migrate workbook --config`](cli.md#migrate-workbook) for a configuration that is already migrated. |
 | **No transitions configured** | No status change was possible. | Every change is allowed. As soon as one transition is configured for a control field, only the configured ones are. |
 | **Transitions** | Checked for the status field only. | Can be configured for any control field. |
-| **Deleting a defect** | Not supported. | The defect's row is removed from the file. |
+| **Deleting a defect** | Not supported. | In an `.xlsx` workbook the defect's row is emptied and stays in place; with `delete_mode = "remove"` it is taken out. In a delimited file the row is taken out. |
+| **Spaces around values** | Kept. | Removed when the file is read, so an update writes values back without them. |
 | **Attribute TestBench sends that is not configured** | The defect was refused. | The defect is written without it, and a warning names the attribute. |
 | **Timestamps** | Local time of the server. | The same: a value without a time zone is the local time of the machine running the service. |
 | **Sync commands** | Any executable. | The script must be a `.bat`, `.sh` or `.exe` file. It is stopped after `timeout_seconds` (default 600). As before, a failed hook fails the sync. |

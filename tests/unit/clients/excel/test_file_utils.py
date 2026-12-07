@@ -234,11 +234,42 @@ class TestWriteDefectRowToExcel:
         assert defect_path.read_bytes() == original_bytes
         assert [entry.name for entry in tmp_path.iterdir()] == ["defects.xlsx"]
 
+    def test_delete_clears_the_whole_row_and_leaves_it_in_place(
+        self,
+        tmp_path: Path,
+        config: ExcelDefectClientConfig,
+    ):
+        """openpyxl moves rows up without adjusting what refers to them, so by default a
+        delete empties the row - unmapped cells included - and nothing else moves."""
+        defect_path = tmp_path / "defects.xlsx"
+        _save_workbook(
+            defect_path,
+            [
+                ["id", "title", "notes", "total"],
+                ["D-1", "Bug", "n1", "=LEN(B2)"],
+                ["D-2", "Other", "n2", None],
+                ["D-3", "Third", "n3", "=LEN(B4)"],
+            ],
+        )
+        workbook = openpyxl.load_workbook(defect_path)
+        workbook["Sheet1"].merge_cells("C3:D3")
+        workbook.save(defect_path)
+
+        delete_defect_row(defect_path, config, 1)
+
+        sheet = _sheet(defect_path)
+        assert sheet.max_row == 4
+        assert [cell.value for cell in sheet[2]] == ["D-1", "Bug", "n1", "=LEN(B2)"]
+        assert [cell.value for cell in sheet[3]] == [None, None, None, None]
+        # The formula of the next defect still points at its own row.
+        assert [cell.value for cell in sheet[4]] == ["D-3", "Third", "n3", "=LEN(B4)"]
+
     def test_delete_removes_the_whole_row_including_unmapped_columns(
         self,
         tmp_path: Path,
         config: ExcelDefectClientConfig,
     ):
+        config.delete_mode = "remove"
         defect_path = tmp_path / "defects.xlsx"
         _save_workbook(
             defect_path,

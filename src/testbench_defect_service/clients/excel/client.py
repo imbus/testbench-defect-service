@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pandas as pd
 from pydantic import ValidationError
-from sanic import NotFound, ServerError
+from sanic import NotFound, SanicException, ServerError
 
 from testbench_defect_service.clients.abstract_client import AbstractDefectClient
 from testbench_defect_service.clients.excel.config import (
@@ -37,6 +37,7 @@ from testbench_defect_service.clients.excel.utils import (
     first_defect_number,
     from_local_wall_time,
     is_blank_row,
+    keep_shortened_cells,
     next_defect_id,
     optional_row_value,
     parse_boolean_udf_value,
@@ -470,7 +471,9 @@ class ExcelDefectClient(AbstractDefectClient):
 
         row_idx = df.index[df["id"] == defect_id]
         if row_idx.empty:
-            protocol.add_error(
+            # A warning, as the legacy connector reported it: TestBench's connector knows
+            # DEFECT_NOT_FOUND only as one.
+            protocol.add_warning(
                 defect_id,
                 f"Defect '{defect_id}' not found in project '{target.project}'.",
                 protocol_code=ProtocolCode.DEFECT_NOT_FOUND,
@@ -505,6 +508,7 @@ class ExcelDefectClient(AbstractDefectClient):
         values = defect_row_values(defect, target.config, defect_id, protocol)
         # The id is what located the row; rewriting it would only reformat the cell.
         values.pop("id", None)
+        keep_shortened_cells(values, df.loc[row_idx[0]])
         row_position = int(df.index.get_loc(row_idx[0]))
 
         try:
@@ -571,7 +575,9 @@ class ExcelDefectClient(AbstractDefectClient):
 
         row_idx = df.index[df["id"] == defect_id]
         if row_idx.empty:
-            protocol.add_error(
+            # A warning, as the legacy connector reported it: TestBench's connector knows
+            # DEFECT_NOT_FOUND only as one.
+            protocol.add_warning(
                 defect_id,
                 f"Defect '{defect_id}' not found in project '{target.project}'.",
                 protocol_code=ProtocolCode.DEFECT_NOT_FOUND,
@@ -637,14 +643,37 @@ class ExcelDefectClient(AbstractDefectClient):
             ) from exc
 
         single_defect_df = df.loc[df["id"] == defect_id]
-        defects = self._build_defects_from_dataframe(
-            single_defect_df, effective_config, sync_context
-        )
-        if not defects:
+        if single_defect_df.empty:
             logger.warning(
                 "Extended view failed: defect '%s' not found in project '%s'", defect_id, project
             )
             raise NotFound(f"Defect '{defect_id}' was not found in project '{project}'.")
+        if len(single_defect_df) > 1:
+            # Showing the first of them would pass one row off as the defect; update and
+            # delete refuse such an id for the same reason.
+            raise SanicException(
+                f"Defect '{defect_id}' in project '{project}' cannot be shown: "
+                f"{describe_ambiguous_id(df, effective_config, defect_id)}",
+                status_code=409,
+            )
+
+        protocol = Protocol()
+        defects = self._build_defects_from_dataframe(
+            single_defect_df, effective_config, sync_context, protocol
+        )
+        if not defects:
+            # The row is there but is not imported; "not found" would send the user looking
+            # for a row that exists.
+            reasons = " ".join(
+                entry.message
+                for entries in (protocol.errors or {}).values()
+                for entry in entries
+                if entry.message
+            )
+            raise SanicException(
+                f"Defect '{defect_id}' in project '{project}' cannot be read. {reasons}".strip(),
+                status_code=422,
+            )
 
         return self._build_defect_with_attributes(defects[0], project, single_defect_df)
 
@@ -941,8 +970,10 @@ class ExcelDefectClient(AbstractDefectClient):
         skipped_empty_rows = 0
         ambiguous_ids = self._report_ambiguous_ids(df, config, protocol)
 
-        for row_offset, (_, row) in enumerate(df.iterrows()):
-            row_number = first_data_row + row_offset
+        # The label is the row's offset among the data rows: the frame keeps blank rows, so
+        # this holds for a frame cut down to a few rows as well.
+        for label, row in df.iterrows():
+            row_number = first_data_row + int(cast(int, label))
             if is_blank_row(row):
                 # Layout, not data: an empty row carries nothing to import.
                 skipped_empty_rows += 1
@@ -964,9 +995,13 @@ class ExcelDefectClient(AbstractDefectClient):
             if defect is not None:
                 defects.append(defect)
 
-        if skipped_empty_rows and protocol:
-            location = f" in '{file_name}'" if file_name else ""
+        location = f" in '{file_name}'" if file_name else ""
+        if skipped_empty_rows:
             logger.debug("Skipped %d empty row(s)%s", skipped_empty_rows, location)
+        # In a workbook whose deletes clear rows, an empty row is what a delete leaves behind:
+        # warning about it would repeat on every sync for every defect ever deleted.
+        clears_rows = config.delete_mode == "clear" and (file_name or "").lower().endswith(".xlsx")
+        if skipped_empty_rows and protocol and not clears_rows:
             protocol.add_general_warning(
                 f"Skipped {skipped_empty_rows} empty row(s){location}.",
                 protocol_code=ProtocolCode.IMPORT_WARNING,
