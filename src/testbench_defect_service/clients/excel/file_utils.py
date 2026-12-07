@@ -1,6 +1,9 @@
+import csv
+import io
 import time
 import zipfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -259,11 +262,23 @@ def _read_delimited_dataframe(
     separator: str,
     **read_params: Any,
 ) -> tuple[pd.DataFrame, str]:
-    """Read a delimited file, returning the frame and the encoding that decoded it."""
+    """Read a delimited file, returning the frame and the encoding that decoded it.
+
+    Blank lines are kept as rows. pandas drops them by default, but the configured line
+    numbers count them, the way Excel shows the file - and the reader and the writer must
+    agree on which line a defect is in. Dropping them shifted every position after a blank
+    line before the first data line, so deleting one defect deleted the next.
+    """
     last_error: UnicodeDecodeError | None = None
     for encoding in _DELIMITED_ENCODINGS:
         try:
-            df = pd.read_csv(file_path, sep=separator, encoding=encoding, **read_params)
+            df = pd.read_csv(
+                file_path,
+                sep=separator,
+                encoding=encoding,
+                skip_blank_lines=False,
+                **read_params,
+            )
             return df, encoding
         except UnicodeDecodeError as exc:
             last_error = exc
@@ -521,45 +536,55 @@ def _delete_row_from_excel(
         workbook.close()
 
 
-def _read_delimited_grid(defect_path: Path, separator: str) -> tuple[pd.DataFrame, str]:
-    """Read a delimited file as a raw grid of strings, with the encoding to write it back in.
+@dataclass
+class _DelimitedGrid:
+    """A delimited file as its rows of cells, exactly as they stand in the file.
 
-    dtype=str and keep_default_na=False keep untouched cells byte-for-byte: no "007" -> 7,
-    no "N/A" -> NaN -> "".
+    Read with the csv module rather than pandas: a blank line stays an empty row - pandas has
+    no columns for a file whose first line is blank, and padded it to separators otherwise -
+    a short row stays short, and a cell such as "007" or "N/A" stays as written.
     """
-    grid_df, encoding = _read_delimited_dataframe(
-        defect_path,
-        separator,
-        header=None,
-        dtype=str,
-        keep_default_na=False,
-    )
-    # utf-8-sig also decodes plain utf-8; only write a BOM if the file had one.
-    if encoding == "utf-8-sig":
-        with defect_path.open("rb") as handle:
-            if handle.read(3) != b"\xef\xbb\xbf":
-                encoding = "utf-8"
-    return grid_df, encoding
+
+    rows: list[list[str]]
+    encoding: str
+    line_end: str
 
 
-def _save_delimited_grid(
-    grid_df: pd.DataFrame, defect_path: Path, separator: str, encoding: str
-) -> None:
+def _read_delimited_grid(defect_path: Path, separator: str) -> _DelimitedGrid:
+    raw = defect_path.read_bytes()
+    last_error: UnicodeDecodeError | None = None
+    for encoding in _DELIMITED_ENCODINGS:
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError as exc:
+            last_error = exc
+            continue
+        # utf-8-sig also decodes plain utf-8; only write a BOM if the file had one.
+        has_bom = raw.startswith(b"\xef\xbb\xbf")
+        write_encoding = "utf-8" if encoding == "utf-8-sig" and not has_bom else encoding
+        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=separator))
+        line_end = "\r\n" if b"\r\n" in raw else "\n"
+        return _DelimitedGrid(rows=rows, encoding=write_encoding, line_end=line_end)
+    assert last_error is not None  # the loop above always runs at least once
+    raise last_error
+
+
+def _save_delimited_grid(grid: _DelimitedGrid, defect_path: Path, separator: str) -> None:
     staged_path = _staging_path(defect_path)
     try:
-        grid_df.to_csv(
-            staged_path,
-            mode="w",
-            index=False,
-            header=False,
-            na_rep="",
-            sep=separator,
-            encoding=encoding,
-        )
+        with staged_path.open("w", encoding=grid.encoding, newline="") as handle:
+            writer = csv.writer(handle, delimiter=separator, lineterminator=grid.line_end)
+            writer.writerows(grid.rows)
     except OSError:
         staged_path.unlink(missing_ok=True)
         raise
     _replace_defect_file(staged_path, defect_path)
+
+
+def _set_grid_cell(row: list[str], col_idx: int, value: str) -> None:
+    if col_idx >= len(row):
+        row.extend([""] * (col_idx + 1 - len(row)))
+    row[col_idx] = value
 
 
 def _write_row_to_delimited(
@@ -570,25 +595,22 @@ def _write_row_to_delimited(
 ) -> None:
     separator = resolve_delimited_separator(defect_path, config)
     logger.debug("Writing defect row to delimited file '%s'", defect_path)
-    grid_df, encoding = _read_delimited_grid(defect_path, separator)
+    grid = _read_delimited_grid(defect_path, separator)
 
     header_row_idx = config.defects_data_header_line - 1
     grid_row_idx = config.defects_data_starting_line - 1 + row_position
-    required_rows = max(header_row_idx, grid_row_idx) + 1
-    if len(grid_df) < required_rows:
-        padding = pd.DataFrame(
-            "", index=range(len(grid_df), required_rows), columns=grid_df.columns
-        )
-        grid_df = pd.concat([grid_df, padding], ignore_index=True)
+    while len(grid.rows) <= max(header_row_idx, grid_row_idx):
+        grid.rows.append([])
 
+    header_row = grid.rows[header_row_idx]
+    target_row = grid.rows[grid_row_idx]
     for col_idx, (col_name, value) in cells.items():
-        while col_idx >= len(grid_df.columns):
-            grid_df[len(grid_df.columns)] = ""
-        if is_blank_cell(grid_df.iat[header_row_idx, col_idx]):
-            grid_df.iat[header_row_idx, col_idx] = col_name
-        grid_df.iat[grid_row_idx, col_idx] = value
+        # A column the file does not have yet gets a header; an existing one is kept.
+        if col_idx >= len(header_row) or is_blank_cell(header_row[col_idx]):
+            _set_grid_cell(header_row, col_idx, col_name)
+        _set_grid_cell(target_row, col_idx, "" if value is None else str(value))
 
-    _save_delimited_grid(grid_df, defect_path, separator, encoding)
+    _save_delimited_grid(grid, defect_path, separator)
 
 
 def _delete_row_from_delimited(
@@ -598,11 +620,11 @@ def _delete_row_from_delimited(
 ) -> None:
     separator = resolve_delimited_separator(defect_path, config)
     logger.debug("Deleting defect row from delimited file '%s'", defect_path)
-    grid_df, encoding = _read_delimited_grid(defect_path, separator)
+    grid = _read_delimited_grid(defect_path, separator)
 
     grid_row_idx = config.defects_data_starting_line - 1 + row_position
-    if grid_row_idx >= len(grid_df):
+    if grid_row_idx >= len(grid.rows):
         return
-    grid_df = grid_df.drop(index=grid_df.index[grid_row_idx]).reset_index(drop=True)
+    del grid.rows[grid_row_idx]
 
-    _save_delimited_grid(grid_df, defect_path, separator, encoding)
+    _save_delimited_grid(grid, defect_path, separator)

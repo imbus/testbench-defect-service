@@ -631,6 +631,30 @@ def test_delete_defect_removes_row_from_csv_file(
 
 
 @pytest.mark.unit
+def test_delete_defect_after_a_blank_line_removes_that_defect_only(
+    tmp_path: Path,
+    status_sync_context: SyncContext,
+    status_defect: Defect,
+):
+    """Data from line 3 with line 2 left blank: deleting D-0001 used to delete D-0002."""
+    base_path = _make_format_project(
+        tmp_path,
+        "defects.csv",
+        "id,title,status\n\nD-0001,Gone,Open\nD-0002,Kept,Open\n",
+    )
+    config = _make_format_config(base_path, ".csv").model_copy(
+        update={"defects_data_starting_line": 3}
+    )
+    client = ExcelDefectClient(config)
+
+    protocol = client.delete_defect("demo", "D-0001", status_defect, status_sync_context)
+
+    assert protocol.successes
+    lines = (base_path / "demo" / "defects.csv").read_text(encoding="utf-8").splitlines()
+    assert lines == ["id,title,status", "", "D-0002,Kept,Open"]
+
+
+@pytest.mark.unit
 def test_update_defect_validates_transition_against_target_row(
     tmp_path: Path,
     status_sync_context: SyncContext,
