@@ -20,11 +20,13 @@ from testbench_defect_service.clients.jira.config import (  # type: ignore[impor
     JiraITBProjectConfig,
     JiraProjectConfig,
     PhaseCommands,
-    SyncCommandConfig,
 )
 from testbench_defect_service.clients.jira.jira_client import (  # type: ignore[import-untyped]
     JiraClient,
 )
+from testbench_defect_service.clients.utils import HookResult
+from testbench_defect_service.exceptions import SyncHookError
+from testbench_defect_service.models.config import SyncCommandConfig
 from testbench_defect_service.models.defects import (  # type: ignore[import-untyped]
     Defect,
     DefectID,
@@ -44,6 +46,9 @@ from testbench_defect_service.models.defects import (  # type: ignore[import-unt
 )
 
 from .conftest import JIRA_ISSUE_FIELD_NAMES
+
+_RUN_HOOK = "testbench_defect_service.clients.utils._run_hook_process"
+_HOOK_OK = HookResult(returncode=0, stdout="", stderr="")
 
 
 @pytest.fixture
@@ -1371,10 +1376,11 @@ class TestSyncHookCommands:
             presync=SyncCommandConfig(manual=str(script))
         )
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = mock_jira_client_instance.before_sync("TEST", "manual", sync_context)
 
-        run.assert_called_once_with([str(script), "TEST", "manual"], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(script), "TEST", "manual"]
         assert protocol.successes
 
     def test_after_sync_runs_the_configured_postsync_command(
@@ -1385,10 +1391,11 @@ class TestSyncHookCommands:
             postsync=SyncCommandConfig(scheduled=str(script))
         )
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = mock_jira_client_instance.after_sync("TEST", "scheduled", sync_context)
 
-        run.assert_called_once_with([str(script), "TEST", "scheduled"], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(script), "TEST", "scheduled"]
         assert protocol.successes
 
     def test_project_commands_take_precedence_over_the_client_default(
@@ -1407,15 +1414,16 @@ class TestSyncHookCommands:
             )
         }
 
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             mock_jira_client_instance.before_sync("TEST", "manual", sync_context)
 
-        run.assert_called_once_with([str(project_script), "TEST", "manual"], check=True)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [str(project_script), "TEST", "manual"]
 
     def test_no_configured_command_is_acknowledged_without_running_anything(
         self, mock_jira_client_instance, sync_context
     ):
-        with patch("testbench_defect_service.clients.utils.subprocess.run") as run:
+        with patch(_RUN_HOOK, return_value=_HOOK_OK) as run:
             protocol = mock_jira_client_instance.before_sync("TEST", "manual", sync_context)
 
         run.assert_not_called()
@@ -2096,10 +2104,10 @@ class TestProtocolContract:
             presync=SyncCommandConfig(manual=str(tmp_path / command))
         )
 
-        protocol = mock_jira_client_instance.before_sync(
-            "Test Project (TEST)", "manual", sync_context
-        )
+        with pytest.raises(SyncHookError) as raised:
+            mock_jira_client_instance.before_sync("Test Project (TEST)", "manual", sync_context)
 
+        protocol = raised.value.protocol
         assert protocol.generalErrors, "misconfigured hook must not report an empty protocol"
         assert protocol.generalErrors[0].code == ProtocolCode.PUBLISH_ERROR
         assert expected in protocol.generalErrors[0].message

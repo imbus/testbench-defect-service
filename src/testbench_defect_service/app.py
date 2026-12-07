@@ -6,7 +6,9 @@ from sanic import Sanic
 from testbench_defect_service.config import AppConfig
 from testbench_defect_service.exceptions import (
     AppErrorHandler,
+    SyncHookError,
     handle_jira_error,
+    handle_sync_hook_error,
     handle_validation_error,
 )
 from testbench_defect_service.log import get_logging_dict, logger
@@ -29,6 +31,7 @@ def register_middlewares(app: Sanic) -> None:
 def register_exception_handlers(app: Sanic) -> None:
     """Register application exception handlers."""
     app.exception(ValidationError)(handle_validation_error)
+    app.exception(SyncHookError)(handle_sync_hook_error)
     try:
         from jira import JIRAError  # noqa: PLC0415
 

@@ -10,7 +10,11 @@ from pydantic import ValidationError
 from sanic import NotFound, ServerError
 
 from testbench_defect_service.clients.abstract_client import AbstractDefectClient
-from testbench_defect_service.clients.excel.config import ExcelDefectClientConfig, ProjectConfig
+from testbench_defect_service.clients.excel.config import (
+    ExcelDefectClientConfig,
+    ProjectConfig,
+    is_sync_hook_key,
+)
 from testbench_defect_service.clients.excel.file_utils import (
     delete_defect_row,
     read_data_frame_from_file_path,
@@ -695,18 +699,20 @@ class ExcelDefectClient(AbstractDefectClient):
             sync_type,
             hook_type,
             commands,
-            defect_file=self._find_defect_file(project),
+            find_defect_file=lambda: self._find_defect_file(project),
         )
 
     def _find_defect_file(self, project: str) -> Path | None:
         """The project's defect file for a hook's `%1`, or None while there is none.
 
-        A pre-sync hook may be the very thing that produces the file, so a missing one is
-        not an error here; `execute_sync_hook` complains only when a hook asks for it.
+        A pre-sync hook may be the very thing that produces the file, so a missing or
+        unreadable one is not an error here; `execute_sync_hook` complains only when a hook
+        asks for it.
         """
         try:
             return self._get_file_path(project).resolve()
-        except FileNotFoundError:
+        except OSError as exc:
+            logger.debug("No defect file for project '%s': %s", project, exc)
             return None
 
     def supports_changes_timestamps(self) -> bool:
@@ -753,7 +759,14 @@ class ExcelDefectClient(AbstractDefectClient):
         and one can have a `config.toml` block before its directory exists.
         """
         projects = sorted(set(self.get_projects()) | set(self.config.projects))
-        configs = [self.config, *(self._get_effective_config(p) for p in projects)]
+        configs = [self.config]
+        for project in projects:
+            try:
+                configs.append(self._get_effective_config(project))
+            except ServerError as exc:
+                # One refused project file must not stop the service for every other project;
+                # requests for that project keep failing with the same message.
+                logger.error("Project '%s' cannot be used: %s", project, exc)
         intervals = [
             seconds
             for config in configs
@@ -816,6 +829,16 @@ class ExcelDefectClient(AbstractDefectClient):
             return None
         if not data:
             return None
+
+        hook_keys = sorted(key for key in data if is_sync_hook_key(str(key)))
+        if hook_keys:
+            # The file sits in the data folder, which more people may write to than the
+            # service configuration; a hook named there would run under the service account.
+            raise ServerError(
+                f"'{properties_path.name}' of project '{project}' configures sync hooks "
+                f"({', '.join(hook_keys)}). Sync hooks may only be set in the service "
+                "configuration; remove them from the project file."
+            )
 
         try:
             return ProjectConfig.model_validate(data)

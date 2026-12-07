@@ -205,6 +205,11 @@ def _parse_legacy_udfs(data: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
+def is_sync_hook_key(key: str) -> bool:
+    """Whether *key* configures a sync hook, as `commands` or as a legacy `presync.*` key."""
+    return key == "commands" or key.lower().startswith(("presync.", "postsync."))
+
+
 def _parse_legacy_commands(data: dict[str, Any]) -> dict[str, dict[str, str]]:
     """Collect `presync.<type>.command` / `postsync.<type>.command` into a `commands` table.
 

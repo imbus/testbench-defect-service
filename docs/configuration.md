@@ -282,16 +282,17 @@ The built-in clients support running shell commands before and after TestBench s
 | `scheduled` | Script or executable to run during automatic (scheduled) syncs. |
 | `manual` | Script or executable to run during manual syncs. |
 | `partial` | Script or executable to run during partial syncs. |
+| `timeout_seconds` | Seconds a hook may run before it is stopped, together with every process it started. Default `600`. Set next to `presync` / `postsync`, directly under `commands`. |
 
-The process is launched via `subprocess` and the service waits for it to complete before continuing. The script must be a `.bat`, `.sh` or `.exe` file.
+The service waits for the script to complete before continuing. The script must be a `.bat`, `.sh` or `.exe` file. What it prints to stdout and stderr is written to the service log (shortened to 4000 characters per stream): at INFO level when it succeeds, at ERROR level when it fails.
 
-Each value is either the bare path of a script, which is then called with the project name and the sync type as arguments, or a command line: the script followed by its own arguments, each quoted where it contains a space. A command line is run with exactly the arguments written. For the Excel client an argument `%1` is replaced by the full path of the project's defect file:
+Each value is either the bare path of a script, which is then called with the project name and the sync type as arguments, or a command line: the script followed by its own arguments, each quoted where it contains a space. A command line is run with exactly the arguments written. For the Excel client every `%1` in the arguments, also inside one such as `--file=%1`, is replaced by the full path of the project's defect file:
 
 ```toml
 manual = '"C:\scripts\export.bat" "%1"'
 ```
 
-A hook that cannot be run, or that exits with a non-zero code, is reported as an error in the sync protocol.
+**A failed hook stops the sync.** If a hook cannot be run, exits with a non-zero code or exceeds `timeout_seconds`, the service answers the `sync/before` or `sync/after` call with HTTP `424 Failed Dependency`, and the response carries the errors in its `protocol`. TestBench then reports the sync as failed. A failed pre-sync hook means TestBench does not sync at all, so it never works with a file the hook did not check out or refresh. A failed post-sync hook marks a sync as failed even though it already ran, so a check-in that did not happen is not taken for a success. The legacy DMProxy connectors behaved the same way.
 
 **Example:**
 
@@ -303,6 +304,9 @@ scheduled = "C:\\scripts\\before-sync.bat"
 
 [testbench-defect-service.client_config.commands.postsync]
 scheduled = "C:\\scripts\\after-sync.bat"
+
+[testbench-defect-service.client_config.commands]
+timeout_seconds = 300
 
 # Per-project override
 [testbench-defect-service.client_config.projects.<project-key>.commands.presync]

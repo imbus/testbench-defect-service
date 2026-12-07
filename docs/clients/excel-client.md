@@ -444,6 +444,14 @@ The file is re-read on each request, so edits take effect without a restart. If
 it cannot be read or a value is invalid, the whole file is skipped, a warning is
 logged, and the project keeps its configured values.
 
+The file must not configure [sync hooks](#sync-hooks). It lives in the data
+folder, and more people may be able to write there than to the service
+configuration. A hook named in it would run under the service's account. If the
+file contains a `presync.*` or `postsync.*` key, every request for that project
+fails with an error that names the key, until the key is removed. Configure a
+project's hooks in the `[…client_config.projects.<name>.commands]` table
+instead.
+
 :::note
 
 Only `<Project>.properties` is picked up — `<Project>.toml` is not. The name must
@@ -490,9 +498,19 @@ A value is read in one of two ways:
   manual = '"C:\scripts\export.bat" "%1" "--verbose"'
   ```
 
-A hook that cannot be run — unsupported extension, missing script, unbalanced
-quote, a non-zero exit code, or a `%1` for a project that has no defect file —
-is reported as an error in the sync protocol.
+Every `%1` in the arguments is replaced, also inside an argument such as
+`--file=%1`. The defect file is only looked up when an argument asks for it.
+
+**A failed hook stops the sync.** This covers an unsupported extension, a
+missing script, an unbalanced quote, a non-zero exit code, a hook still running
+after `timeout_seconds` (default 600), and a `%1` for a project that has no
+defect file. The service then answers TestBench with HTTP `424`, and TestBench
+reports the sync as failed. After a failed pre-sync hook TestBench does not
+sync at all. The legacy connector behaved the same way.
+
+Sync hooks can only be set in the service configuration. A `commands` key, or
+any `presync.*` or `postsync.*` key, in a [`<Project>.properties`](#projectproperties-beside-the-data)
+file is refused. See that section.
 
 A project's `commands` table replaces the global one for that project rather
 than merging with it. See [Pre/post sync commands](../configuration.md#prepost-sync-commands)
