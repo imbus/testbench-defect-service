@@ -1,11 +1,13 @@
 import asyncio
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sanic import Sanic
+from sanic.config import Config
 
 from testbench_defect_service import docs
+from testbench_defect_service.app import create_app
 
 
 @pytest.mark.unit
@@ -50,3 +52,17 @@ def test_swagger_config_matches_previous_defaults() -> None:
         "operationsSorter": "alpha",
         "docExpansion": "full",
     }
+
+
+@pytest.mark.unit
+def test_create_app_does_not_auto_load_sanic_ext() -> None:
+    # A leftover sanic-ext install would register docs/openapi.json a second time.
+    config = Config()
+    config.LOG_CONFIG = None
+    config.DEBUG = False
+    config.CLIENT_CLASS = "testbench_defect_service.clients.jsonl.client.JsonlDefectClient"
+
+    with patch("testbench_defect_service.app.get_logging_dict", return_value=None):
+        app = create_app("test_no_auto_extend", config)  # type: ignore[arg-type]
+
+    assert app.config.AUTO_EXTEND is False

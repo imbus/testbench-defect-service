@@ -58,6 +58,11 @@ def create_app(name: str, config: AppConfig | None = None) -> Sanic:
 
     # Apply configuration after Sanic initialization
     app.update_config(config)
+    # Sanic loads sanic-ext on its own whenever it is importable. The service no longer
+    # depends on it, but an in-place upgrade (pip install --upgrade) leaves the old copy
+    # installed, and its OpenAPI blueprint then collides with the /docs routes of
+    # docs_router ("Route already registered: docs/openapi.json").
+    app.config.AUTO_EXTEND = False
 
     # Validate dependencies
     check_dependencies(app)

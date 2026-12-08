@@ -17,6 +17,7 @@ from testbench_defect_service.clients.jira.jira_client import (
     JiraClient,
     JiraConnectionError,
     JiraProjectFieldsError,
+    jira_error_text,
 )
 from testbench_defect_service.clients.jira.jira_oauth import JiraAuthExpiredError
 from testbench_defect_service.models.defects import Defect, Login, SyncContext
@@ -234,6 +235,55 @@ class TestConnect:
         client.config.__dict__["auth_type"] = "kerberos"
         with pytest.raises(NotImplementedError):
             client._connect()
+
+    def test_rejected_login_html_page_is_reduced_to_its_title(self):
+        page = (
+            "<!DOCTYPE html>\n<html><head><title>Unauthorized (401)</title></head>"
+            "<body><h1>Basic Authentication Failure</h1></body></html>"
+        )
+        request = Mock(headers={"Authorization": "Basic c2VjcmV0"}, text=None)
+        response = Mock(headers={"Content-Type": "text/html"}, text=page)
+        error = JIRAError(
+            text=page,
+            status_code=401,
+            url="https://jira.example.com/rest/api/2/serverInfo",
+            request=request,
+            response=response,
+        )
+        cfg = _make_config(username="u", password="p")
+        with (
+            patch("testbench_defect_service.clients.jira.jira_client.JIRA", side_effect=error),
+            pytest.raises(JiraConnectionError) as exc_info,
+        ):
+            JiraClient(cfg)
+
+        message = str(exc_info.value)
+        assert exc_info.value.status_code == 401
+        assert message.endswith("HTTP 401: Unauthorized (401)")
+        assert "<" not in message
+        assert "Authorization" not in message
+
+
+@pytest.mark.unit
+class TestJiraErrorText:
+    def test_html_page_without_title_gets_generic_text(self):
+        error = JIRAError(text="<html><body>denied</body></html>", status_code=401)
+        assert jira_error_text(error) == "Jira returned an HTML error page"
+
+    def test_html_title_is_unescaped_and_collapsed(self):
+        error = JIRAError(text="<html><title>\n Log in &amp; retry \n</title></html>")
+        assert jira_error_text(error) == "Log in & retry"
+
+    def test_plain_text_keeps_first_line(self):
+        error = JIRAError(text="Issue does not exist\nsecond line", status_code=404)
+        assert jira_error_text(error) == "Issue does not exist"
+
+    def test_long_text_is_capped(self):
+        error = JIRAError(text="x" * 500)
+        assert jira_error_text(error) == "x" * 200 + "..."
+
+    def test_missing_text_is_empty(self):
+        assert jira_error_text(JIRAError(status_code=500)) == ""
 
 
 @pytest.mark.unit

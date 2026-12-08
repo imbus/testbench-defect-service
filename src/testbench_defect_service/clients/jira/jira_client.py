@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import re
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -48,16 +50,57 @@ _MISSING_WRITE_ACCESS_STATUSES = (
 )
 
 
+_ERROR_TEXT_LIMIT = 200
+_HTML_START = re.compile(r"^\s*<(?:!doctype\s+html|html|head|body)\b", re.IGNORECASE)
+_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def jira_error_text(error: Exception) -> str:
+    """Return the readable one-line message of a Jira error, never its HTML body.
+
+    Jira answers some failures - typically a rejected login - with a complete HTML error
+    page instead of a JSON error body, and the ``jira`` library stores that page as the
+    error ``text``.  Only the page's ``<title>`` is kept for such a response; any other
+    text is reduced to its first line and capped at ``_ERROR_TEXT_LIMIT`` characters.
+    """
+    text = (getattr(error, "text", None) or "").strip()
+    if not text:
+        return ""
+    if _HTML_START.match(text):
+        title = _HTML_TITLE.search(text)
+        title_text = " ".join(html.unescape(title.group(1)).split()) if title else ""
+        return title_text or "Jira returned an HTML error page"
+    line = text.splitlines()[0].strip()
+    if len(line) > _ERROR_TEXT_LIMIT:
+        line = line[:_ERROR_TEXT_LIMIT].rstrip() + "..."
+    return line
+
+
 def jira_error_summary(error: JIRAError) -> str:
     """Return a compact one-line summary of a ``JIRAError`` without the header dump."""
     parts = [f"status={error.status_code}"]
     url = getattr(error, "url", None)
     if url:
         parts.append(f"url={url}")
-    text = (getattr(error, "text", None) or "").strip()
+    text = jira_error_text(error)
     if text:
-        parts.append(text.splitlines()[0])
+        parts.append(text)
     return " ".join(parts)
+
+
+def _connection_failure_detail(error: Exception) -> str:
+    """Describe why a connection attempt failed, in one readable line.
+
+    ``JIRAError.__str__`` must not be used here: it appends the request and response
+    headers and repeats the response body, so a Jira HTML error page would end up twice
+    in the message that is returned to the client.
+    """
+    status_code = getattr(error, "status_code", None)
+    if isinstance(error, JIRAError):
+        message = jira_error_text(error) or "Jira request failed"
+    else:
+        message = str(error)
+    return f"HTTP {status_code}: {message}" if status_code else f"{type(error).__name__}: {message}"
 
 
 def _missing_write_access_hint(project: str | None) -> str:
@@ -211,10 +254,9 @@ class JiraClient:
             raise
         except Exception as e:
             status_code = getattr(e, "status_code", None)
-            detail = f"HTTP {status_code}: {e}" if status_code else f"{type(e).__name__}: {e}"
             raise JiraConnectionError(
                 f"Could not connect to Jira at '{self.config.server_url}' "
-                f"(auth_type='{self.config.auth_type}'): {detail}",
+                f"(auth_type='{self.config.auth_type}'): {_connection_failure_detail(e)}",
                 status_code=status_code,
             ) from e
 
@@ -226,10 +268,9 @@ class JiraClient:
             raise
         except Exception as e:
             status_code = getattr(e, "status_code", None)
-            detail = f"HTTP {status_code}: {e}" if status_code else f"{type(e).__name__}: {e}"
             raise JiraConnectionError(
                 f"Could not connect to Jira at '{self.config.server_url}' "
-                f"(auth_type='{self.config.auth_type}'): {detail}",
+                f"(auth_type='{self.config.auth_type}'): {_connection_failure_detail(e)}",
                 status_code=status_code,
             ) from e
 
@@ -355,7 +396,7 @@ class JiraClient:
                     f"Access denied by Jira at '{self.config.server_url}' (HTTP 403). "
                     "The credentials are valid but lack the required permissions/scopes "
                     "(e.g. a scoped API token missing the user-read scope). "
-                    f"Details: {e}",
+                    f"Details: {jira_error_text(e) or 'none'}",
                     status_code=HTTPStatus.FORBIDDEN,
                 ) from e
             raise
