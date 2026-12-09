@@ -12,7 +12,23 @@ from sanic.request import Request
 from sanic.response.types import HTTPResponse
 
 from testbench_defect_service.log import logger
+from testbench_defect_service.models.defects import Protocol
 from testbench_defect_service.utils.validation import format_validation_error_details
+
+
+class SyncHookError(SanicException):
+    """A pre- or post-sync hook failed, so the sync must not carry on as if it had run.
+
+    TestBench's connector turns any non-2xx answer to `sync/before` into an exception and
+    skips the sync; a 200 with errors in the protocol would let it sync against a defect
+    file the hook never checked out or refreshed.
+    """
+
+    status_code = 424
+
+    def __init__(self, message: str, protocol: Protocol) -> None:
+        super().__init__(message)
+        self.protocol = protocol
 
 
 class AppErrorHandler(ErrorHandler):
@@ -87,4 +103,17 @@ async def handle_validation_error(request: Request, exception: ValidationError):
             "errors": errors,
         },
         status=400,
+    )
+
+
+async def handle_sync_hook_error(request: Request, exception: SyncHookError):
+    request.app.error_handler.log(request, exception)
+    return response.json(
+        {
+            "description": "Failed Dependency",
+            "status": SyncHookError.status_code,
+            "message": str(exception),
+            "protocol": exception.protocol.model_dump(mode="json"),
+        },
+        status=SyncHookError.status_code,
     )

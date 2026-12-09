@@ -3,6 +3,7 @@ name: Release
 on:
   release:
     types: [published]
+  # Build the wheel and executables on pull requests too; only a release publishes them.
   pull_request:
 
 permissions:
