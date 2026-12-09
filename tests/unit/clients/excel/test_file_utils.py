@@ -1,5 +1,5 @@
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
@@ -147,7 +147,7 @@ class TestWriteDefectRowToExcel:
         dated_config = config.model_copy(
             update={"lastedit_column_no": 3, "simple_date_format": "dd.MM.yyyy"}
         )
-        edited = datetime(2026, 11, 26, 14, 30, 5, tzinfo=timezone.utc)
+        edited = datetime(2026, 11, 26, 14, 30, 5, tzinfo=UTC)
 
         write_defect_row(sync_context, defect_path, dated_config, 0, {"lastEdited": edited})
 
@@ -567,7 +567,7 @@ class TestWriteDefectRowToDelimited:
         dated_config = config.model_copy(
             update={"lastedit_column_no": 3, "simple_date_format": "dd.MM.yyyy HH:mm:ss"}
         )
-        edited = datetime(2026, 11, 26, 14, 30, 5, tzinfo=timezone.utc)
+        edited = datetime(2026, 11, 26, 14, 30, 5, tzinfo=UTC)
 
         write_defect_row(sync_context, defect_path, dated_config, 0, {"lastEdited": edited})
 

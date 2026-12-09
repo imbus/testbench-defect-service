@@ -1,5 +1,6 @@
 import re
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -21,22 +22,18 @@ from testbench_defect_service.clients.jira.jira_oauth import (
     seed_oauth2_refresh_token,
 )
 from testbench_defect_service.models.config import DefectServiceConfig
+from testbench_defect_service.utils import config_wizard
 from testbench_defect_service.utils.auth import create_credentials
 from testbench_defect_service.utils.config import CONFIG_PREFIX
 from testbench_defect_service.utils.config_wizard import (
     merge_with_defaults,
     run_jira_oauth_wizard,
     setup_authentication,
-    store_client_secret_in_env,
+    store_credentials_in_env,
 )
 from testbench_defect_service.utils.dependencies import check_client_dependencies
 from testbench_defect_service.utils.properties import read_properties_entries
 from testbench_defect_service.utils.wizard import SCHEMA_KEYS, get_field_extra, prompt_model_fields
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 EXCEL_CLIENT_CLASS = "testbench_defect_service.clients.ExcelDefectClient"
 JIRA_CLIENT_CLASS = "testbench_defect_service.clients.JiraDefectClient"
@@ -410,7 +407,10 @@ def prompt_jira_auth_config(conf_data: dict[str, Any] | None = None) -> dict[str
     if auth_config is None:
         return None
 
-    finalize_jira_oauth2(auth_config)
+    try:
+        finalize_jira_oauth2(auth_config)
+    except click.Abort:  # the storage prompt for the credentials was cancelled
+        return None
     return auth_config
 
 
@@ -419,8 +419,12 @@ def finalize_jira_oauth2(auth_config: dict[str, Any]) -> None:
 
     For the 3LO flow the refresh token is seeded into the token cache (obtaining one
     through the OAuth wizard when neither the prompt nor the cache provided it), and
-    the OAuth2 client secret is moved into ``.env`` instead of the generated TOML.
+    every Jira credential is moved into ``.env`` instead of the generated TOML - plain
+    text or, on Windows, DPAPI-encrypted, as the wizard asks.
     Mutates *auth_config* in place.
+
+    Raises:
+        click.Abort: When the question how to store the credentials is cancelled.
     """
     if str(auth_config.get(AUTH_TYPE_FIELD) or "").startswith(AUTH_OAUTH2_3LO):
         # The model declares oauth2_refresh_token as exclude=True: it belongs in the
@@ -433,7 +437,10 @@ def finalize_jira_oauth2(auth_config: dict[str, Any]) -> None:
         if isinstance(refresh_token, str) and refresh_token:
             seed_oauth2_refresh_token(refresh_token)
 
-    store_client_secret_in_env(auth_config)
+    # The path is looked up now, as the wizard does, not bound when the function was defined.
+    store_credentials_in_env(
+        auth_config, JiraDefectClientConfig, dotenv_path=config_wizard.DEFAULT_DOTENV_PATH
+    )
 
 
 def _describe_validation_errors(error: ValidationError) -> str:

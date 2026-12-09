@@ -12,7 +12,7 @@ and re-serialising it would throw both away.
 """
 
 import re
-import sys
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,11 +21,6 @@ from testbench_defect_service.clients.excel.xls_converter import (
     ConversionResult,
     ConversionStatus,
 )
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 #: Appended to a converted `.xls` workbook. The client looks for files by suffix, so a
 #: `.xls.bak` is never mistaken for a defect file, and it is still plainly the old workbook.

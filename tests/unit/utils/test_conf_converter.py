@@ -1,11 +1,13 @@
+import tomllib
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
-import tomllib
+from dotenv import get_key
 
 from testbench_defect_service.clients.jira.config import JiraDefectClientConfig
+from testbench_defect_service.utils import config_wizard
 from testbench_defect_service.utils.conf_converter import (
     EXCEL_CLIENT_CLASS,
     JIRA_CLIENT_CLASS,
@@ -20,6 +22,7 @@ from testbench_defect_service.utils.conf_converter import (
     parse_properties_file,
     prompt_jira_auth_config,
 )
+from testbench_defect_service.utils.credentials import credential_fields
 
 _WIZARD = "testbench_defect_service.utils.wizard"
 _CONFIG_WIZARD = "testbench_defect_service.utils.config_wizard"
@@ -30,6 +33,34 @@ _CONVERTER = "testbench_defect_service.utils.conf_converter"
 _CREDENTIALS = ("password-hash", "password-salt")
 
 _SERVER_URL = "https://jira.example.com"
+
+
+@pytest.fixture(autouse=True)
+def _clean_jira_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Storing a credential exports it to the process; restore the environment afterwards."""
+    for var in [*credential_fields(JiraDefectClientConfig).values(), "JIRA_USERNAME"]:
+        for name in (var, f"{var}_FILE", f"{var}_DPAPI"):
+            # setenv first so monkeypatch records the original state and restores it on teardown
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _plain_storage_without_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows the wizard asks how to store credentials; answer "plain text" by default."""
+    monkeypatch.setattr(
+        config_wizard, "choose_credential_storage", lambda: config_wizard.STORAGE_PLAIN
+    )
+
+
+@pytest.fixture(autouse=True)
+def dotenv_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Credentials are moved into .env; keep that file out of the working directory."""
+    path = tmp_path / ".env"
+    monkeypatch.setattr(config_wizard, "DEFAULT_DOTENV_PATH", path)
+    return path
+
+
 _CONF_DATA: dict[str, Any] = {
     "wrapper.name": "JiraWrapper",
     "jira.baseUri": _SERVER_URL,
@@ -80,7 +111,7 @@ def test_conf_defaults_translate_legacy_keys_to_field_names() -> None:
 
 
 @pytest.mark.unit
-def test_prompt_asks_for_basic_credentials() -> None:
+def test_prompt_asks_for_basic_credentials(dotenv_path: Path) -> None:
     questionary = _questionary_mock(
         select="basic", texts=[_SERVER_URL, "jira-user"], passwords=["s3cret"]
     )
@@ -88,16 +119,17 @@ def test_prompt_asks_for_basic_credentials() -> None:
     with patch(f"{_WIZARD}.questionary", questionary):
         auth_config = prompt_jira_auth_config(_CONF_DATA)
 
+    # The password is moved into .env, so it cannot end up in the generated TOML.
     assert auth_config == {
         "server_url": _SERVER_URL,
         "auth_type": "basic",
         "username": "jira-user",
-        "password": "s3cret",
     }
+    assert get_key(str(dotenv_path), "JIRA_PASSWORD") == "s3cret"
 
 
 @pytest.mark.unit
-def test_prompt_asks_only_for_the_token_on_token_auth() -> None:
+def test_prompt_asks_only_for_the_token_on_token_auth(dotenv_path: Path) -> None:
     questionary = _questionary_mock(select="token", texts=[_SERVER_URL], passwords=["pat-123"])
 
     with patch(f"{_WIZARD}.questionary", questionary):
@@ -106,8 +138,8 @@ def test_prompt_asks_only_for_the_token_on_token_auth() -> None:
     assert auth_config == {
         "server_url": _SERVER_URL,
         "auth_type": "token",
-        "token": "pat-123",
     }
+    assert get_key(str(dotenv_path), "JIRA_BEARER_TOKEN") == "pat-123"
 
 
 @pytest.mark.unit
@@ -160,7 +192,7 @@ def test_prompt_returns_none_when_the_jira_extra_is_missing() -> None:
 def test_prompt_moves_the_oauth2_client_secret_out_of_the_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Recorded so monkeypatch restores it after store_client_secret_in_env exports it.
+    # Recorded so monkeypatch restores it after store_credentials_in_env exports it.
     monkeypatch.setenv("JIRA_OAUTH2_CLIENT_SECRET", "")
     questionary = _questionary_mock(
         select="oauth2 2LO (service account)",
@@ -227,7 +259,7 @@ def test_prompt_falls_back_to_the_oauth_wizard_without_a_refresh_token(
 
 
 @pytest.mark.unit
-def test_generate_writes_the_collected_auth_fields() -> None:
+def test_generate_writes_the_collected_auth_fields(dotenv_path: Path) -> None:
     questionary = _questionary_mock(
         select="basic", texts=[_SERVER_URL, "jira-user"], passwords=["s3cret"]
     )
@@ -238,8 +270,10 @@ def test_generate_writes_the_collected_auth_fields() -> None:
     client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
     assert client_config["auth_type"] == "basic"
     assert client_config["username"] == "jira-user"
-    assert client_config["password"] == "s3cret"
     assert client_config["server_url"] == _SERVER_URL
+    # Credentials never go into the generated TOML, only into .env.
+    assert "password" not in client_config
+    assert get_key(str(dotenv_path), "JIRA_PASSWORD") == "s3cret"
 
 
 @pytest.mark.unit
@@ -252,7 +286,8 @@ def test_generate_does_not_prompt_when_auth_config_is_passed() -> None:
     prompt.assert_not_called()
     client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
     assert client_config["auth_type"] == "token"
-    assert client_config["token"] == "pat-123"
+    # A credential is never written into the TOML; whoever passes it stores it in .env.
+    assert "token" not in client_config
     assert client_config["server_url"] == _SERVER_URL
 
 

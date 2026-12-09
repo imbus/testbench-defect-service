@@ -3,7 +3,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
@@ -1222,7 +1222,7 @@ class ExcelDefectClient(AbstractDefectClient):
         if config.lastedit_column_no <= 0:
             # No column to read: there is no change time, and the client says so through
             # `supports_changes_timestamps`.
-            return datetime.now(timezone.utc)
+            return datetime.now(UTC)
         if not raw_value:
             raise ValueError("its last-edited cell is empty.")
 

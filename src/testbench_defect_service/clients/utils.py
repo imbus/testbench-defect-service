@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,16 +15,11 @@ from typing import IO, Any
 
 from pydantic import BaseModel
 
-from testbench_defect_service.models.defects import DefectWithID, Protocol, ProtocolCode
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 from testbench_defect_service.clients.abstract_client import AbstractDefectClient
 from testbench_defect_service.exceptions import SyncHookError
 from testbench_defect_service.log import logger
 from testbench_defect_service.models.config import DEFAULT_HOOK_TIMEOUT_SECONDS
+from testbench_defect_service.models.defects import DefectWithID, Protocol, ProtocolCode
 from testbench_defect_service.utils.import_utils import (
     get_project_root,
     import_class_from_file_path,

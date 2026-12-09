@@ -1,7 +1,7 @@
 import os
 import sys
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -167,7 +167,7 @@ def defect() -> Defect:
         status="Open",
         priority="High",
         classification="Bug",
-        lastEdited=datetime(2024, 5, 1, tzinfo=timezone.utc),
+        lastEdited=datetime(2024, 5, 1, tzinfo=UTC),
         references=[],
         principal=Login(username="", password=""),
     )
@@ -568,7 +568,7 @@ def status_defect() -> Defect:
         status="Open",
         priority="High",
         classification="Bug",
-        lastEdited=datetime(2024, 5, 1, tzinfo=timezone.utc),
+        lastEdited=datetime(2024, 5, 1, tzinfo=UTC),
         references=[],
         principal=Login(username="", password=""),
     )
@@ -1364,7 +1364,7 @@ class TestProjectPathSandboxing:
             status="Open",
             classification="Bug",
             priority="High",
-            lastEdited=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            lastEdited=datetime(2024, 1, 1, tzinfo=UTC),
             principal=Login(username="u", password="p"),
             references=[],
         )
@@ -1588,7 +1588,7 @@ class TestLastEditedIsLocalTime:
         defect: Defect,
     ):
         syncable_config.simple_date_format = "yyyy-MM-dd HH:mm:ss"
-        defect.lastEdited = datetime(2024, 5, 1, 10, 20, 30, tzinfo=timezone.utc)
+        defect.lastEdited = datetime(2024, 5, 1, 10, 20, 30, tzinfo=UTC)
         client = ExcelDefectClient(syncable_config)
 
         created = client.create_defect("demo", defect, sync_context)
@@ -2326,7 +2326,7 @@ def test_milliseconds_in_the_date_format_survive_a_round_trip(
     syncable_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
 ):
     syncable_config.simple_date_format = "dd.MM.yyyy HH:mm:ss.SSS"
-    defect.lastEdited = datetime(2024, 5, 1, 10, 20, 30, 456000, tzinfo=timezone.utc)
+    defect.lastEdited = datetime(2024, 5, 1, 10, 20, 30, 456000, tzinfo=UTC)
     client = ExcelDefectClient(syncable_config)
 
     created = client.create_defect("demo", defect, sync_context)

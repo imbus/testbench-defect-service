@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -460,7 +460,7 @@ class TestResolveVisibleSheetName:
 class TestCreateDefectDataFrame:
     def test_defect_dataframe_creation_no_udfs_no_references(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -490,7 +490,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_creation_single_reference(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -515,7 +515,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_creation_with_multiple_references(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -540,7 +540,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_creation_single_udf(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -565,7 +565,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_with_multiple_udfs(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -843,7 +843,7 @@ class TestAddGeneralWarningOnce:
 
 
 _DUMMY_LOGIN = Login(username="", password="")
-_DUMMY_LAST_EDITED = datetime(2024, 1, 1, tzinfo=timezone.utc)
+_DUMMY_LAST_EDITED = datetime(2024, 1, 1, tzinfo=UTC)
 
 
 def _make_defect(

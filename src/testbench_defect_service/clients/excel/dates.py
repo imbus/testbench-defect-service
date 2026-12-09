@@ -1,6 +1,6 @@
 """Timestamps in a defect file: local wall time, and the configured date pattern."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
@@ -23,12 +23,12 @@ def to_local_wall_time(value: datetime) -> datetime:
 def from_local_wall_time(value: datetime) -> datetime:
     """Read a naive spreadsheet timestamp as local time and return it as aware UTC."""
     if value.tzinfo is not None:
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
     try:
-        return value.astimezone().astimezone(timezone.utc)
+        return value.astimezone().astimezone(UTC)
     except (OSError, OverflowError, ValueError):
         # Outside what the platform can convert (Windows rejects dates before 1970).
-        return value.replace(tzinfo=timezone.utc)
+        return value.replace(tzinfo=UTC)
 
 
 def to_excel_number_format(simple_date_format: str | None) -> str:
