@@ -111,6 +111,28 @@ def access_label(file_type: str | None, readonly: bool) -> str | None:
     return "read-only" if readonly else None
 
 
+def change_timestamps_problem(
+    global_column: int, project_column: int | None, where: str
+) -> str | None:
+    """Why *project_column* cannot override `lastedit_column_no`, or None when it can.
+
+    TestBench asks once, for the whole client, whether defects carry change timestamps
+    (`supports_changes_timestamps`). A project may move the column, but it may not switch
+    the timestamps on or off: a project without a column would get the current time on
+    every sync and win over every change made in TestBench, and a project with one would
+    have its dates ignored.
+    """
+    if project_column is None or (project_column > 0) == (global_column > 0):
+        return None
+    switch = "off" if global_column > 0 else "on"
+    return (
+        f"{where}: lastedit_column_no = {project_column} would switch change timestamps "
+        f"{switch}, but they are set for the whole client (lastedit_column_no = "
+        f"{global_column}). A project can move the column, not switch the timestamps "
+        "on or off; change lastedit_column_no in client_config instead."
+    )
+
+
 def xls_access_problem(file_type: str | None, readonly: bool | None, where: str) -> str | None:
     """Why *file_type* with *readonly* cannot be used, or None when it can.
 
@@ -707,9 +729,7 @@ class ExcelDefectClientConfig(_ExcelSettings):
     id_prefix: str = _setting("id_prefix", "BUG")
     defect_id_starting_value: str = _setting("defect_id_starting_value", "1")
     defect_id_digit_numbers: int = _setting("defect_id_digit_numbers", 4)
-    attributes: list[str] = _setting(
-        "attributes", default_factory=lambda: ["title", "status", "isOpen"]
-    )
+    attributes: list[str] = _setting("attributes", default_factory=lambda: ["title", "status"])
     transitions: list[Transition] = _setting("transitions", default_factory=list)
     udfs: list[UserDefinedAttributeConfig] = _setting("udfs", default_factory=list)
     commands: PhaseCommands | None = _setting("commands")
@@ -750,6 +770,30 @@ class ExcelDefectClientConfig(_ExcelSettings):
             problem = xls_access_problem(file_type, readonly, f"project '{name}'")
             if problem:
                 problems.append(problem)
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+    @model_validator(mode="after")
+    def _keep_change_timestamps_client_wide(
+        self, info: ValidationInfo
+    ) -> "ExcelDefectClientConfig":
+        """Refuse a project block that switches change timestamps on or off.
+
+        See `change_timestamps_problem`. `<Project>.properties` files are checked by the
+        client when it reads them; a merged config is skipped, as for `.xls`.
+        """
+        if info.context and info.context.get(EFFECTIVE_CONFIG):
+            return self
+        problems = [
+            problem
+            for name, project in self.projects.items()
+            if (
+                problem := change_timestamps_problem(
+                    self.lastedit_column_no, project.lastedit_column_no, f"project '{name}'"
+                )
+            )
+        ]
         if problems:
             raise ValueError("\n".join(problems))
         return self

@@ -1946,6 +1946,45 @@ class TestXlsDecisionInAProjectFile:
         assert client._get_effective_config("demo").readonly is False
 
 
+@pytest.mark.unit
+class TestChangeTimestampsInAProjectFile:
+    """`supports_changes_timestamps` answers for the whole client, so a project file can
+    move the last-edited column but not switch the timestamps on or off."""
+
+    @staticmethod
+    def _write_properties(project_path: Path, column: int) -> None:
+        (project_path / "demo" / "demo.properties").write_text(
+            f"defect.lastedit.columnNo={column}\n", encoding="utf-8"
+        )
+
+    def test_switching_timestamps_off_refuses_the_project(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        self._write_properties(excel_project_path, 0)
+        client = ExcelDefectClient(config)
+
+        with pytest.raises(ServerError, match=r"project 'demo'.*switch change timestamps off"):
+            client.check_login("demo")
+
+    def test_switching_timestamps_on_refuses_the_project(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        config.lastedit_column_no = 0
+        self._write_properties(excel_project_path, 5)
+        client = ExcelDefectClient(config)
+
+        with pytest.raises(ServerError, match=r"project 'demo'.*switch change timestamps on"):
+            client.check_login("demo")
+
+    def test_moving_the_column_is_allowed(
+        self, config: ExcelDefectClientConfig, excel_project_path: Path
+    ) -> None:
+        self._write_properties(excel_project_path, 7)
+        client = ExcelDefectClient(config)
+
+        assert client._get_effective_config("demo").lastedit_column_no == 7
+
+
 _HEADER = "id,title,references,reporter,lastEdited,description,status,priority,classification\n"
 
 
@@ -1987,6 +2026,40 @@ class TestRowsTheLegacyConnectorRejected:
 
         assert [d.id.root for d in result.value] == ["D-0001"]
         assert _codes(result.protocol.errors, bad_id) == [ProtocolCode.IMPORT_ERROR]
+        assert not result.protocol.generalErrors
+
+    def test_no_id_in_the_configured_format_fails_the_read(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        """Not one id matching points at the id settings, not at the rows: a sync that only
+        listed per-row errors looked successful while it imported nothing."""
+        result = self._read(
+            syncable_config,
+            sync_context,
+            "Bug 130,Bad,,Alice,2024-01-01,Example,Open,High,Bug",
+            "Bug 131,Bad,,Alice,2024-01-01,Example,Open,High,Bug",
+        )
+
+        assert result.value == []
+        general_errors = result.protocol.generalErrors or []
+        assert [entry.code for entry in general_errors] == [ProtocolCode.NO_DEFECT_FOUND]
+        message = general_errors[0].message or ""
+        assert "Bug 130" in message
+        assert "id_prefix" in message
+        assert _codes(result.protocol.errors, "Bug 130") == [ProtocolCode.IMPORT_ERROR]
+
+    def test_rows_rejected_for_other_reasons_do_not_fail_the_read(
+        self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext
+    ):
+        result = self._read(
+            syncable_config,
+            sync_context,
+            "D-0001,Bad,,Alice,2024-01-01,Example,Rejected,High,Bug",
+        )
+
+        assert result.value == []
+        assert not result.protocol.generalErrors
+        assert _codes(result.protocol.errors, "D-0001") == [ProtocolCode.IMPORT_ERROR]
 
     def test_spaces_between_prefix_and_number_are_allowed(
         self, syncable_config: ExcelDefectClientConfig, sync_context: SyncContext

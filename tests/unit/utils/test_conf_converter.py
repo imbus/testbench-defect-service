@@ -395,7 +395,7 @@ class TestGenerateExcelBaseToml:
     def test_unset_options_fall_back_to_the_model_defaults(self) -> None:
         client_config = _excel_client_config()
 
-        assert client_config["attributes"] == ["title", "status", "isOpen"]
+        assert client_config["attributes"] == ["title", "status"]
         assert client_config["buffer_max_age_minutes"] == 1440.0
         assert client_config["buffer_cleanup_interval_minutes"] == 1.0
 

@@ -583,6 +583,38 @@ def _legacy_config(**properties: str) -> ExcelDefectClientConfig:
 
 
 @pytest.mark.unit
+class TestAProjectCannotSwitchChangeTimestamps:
+    """TestBench asks once, for the whole client, whether defects carry change timestamps."""
+
+    @pytest.mark.parametrize(
+        ("global_column", "project_column", "accepted"),
+        [(5, 0, False), (0, 5, False), (5, 7, True), (0, 0, True), (5, None, True)],
+    )
+    def test_project_block(
+        self, global_column: int, project_column: int | None, accepted: bool
+    ) -> None:
+        def build() -> ExcelDefectClientConfig:
+            return ExcelDefectClientConfig(
+                excel_file_path=Path("defects"),
+                lastedit_column_no=global_column,
+                projects={"other": ProjectConfig(lastedit_column_no=project_column)},
+            )
+
+        if accepted:
+            build()
+        else:
+            with pytest.raises(ValidationError, match=r"project 'other'.*lastedit_column_no"):
+                build()
+
+
+@pytest.mark.unit
+def test_default_attributes_name_only_fields_the_client_produces() -> None:
+    config = ExcelDefectClientConfig(excel_file_path=Path("defects"))
+
+    assert config.attributes == ["title", "status"]
+
+
+@pytest.mark.unit
 class TestLegacyControlFieldsAsTheConnectorReadThem:
     def test_a_listed_field_without_a_column_is_an_error_naming_it(self) -> None:
         """The connector refused to start; dropping `priority` lost it without a word."""

@@ -12,6 +12,10 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Changed
 
+- Excel client: when a file has defect rows but not one ID matches `id_prefix` and
+  `defect_id_digit_numbers`, the read now fails with a general `NO_DEFECT_FOUND` error
+  naming the expected format. Before, each row was only skipped with an `IMPORT_ERROR`, so a
+  synchronization with mismatched ID settings looked successful while it imported nothing.
 - Excel client: project folders the service may not read - or, unless the project is
   read-only, write to - are no longer offered as projects, as with the legacy connector. A
   folder left out is named in the log.
@@ -171,6 +175,15 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Fixed
 
+- Excel client: a project can no longer switch change timestamps on or off by overriding
+  `lastedit_column_no` with or against `0`. TestBench asks once for the whole client whether
+  defects carry timestamps, so such a project either had its dates ignored or got the current
+  time on every sync, which won over every change made in TestBench. A `[projects.<name>]`
+  block doing so is rejected at startup, a `<Project>.properties` file when it is read.
+- Excel client: the default `attributes` no longer list `isOpen`, a field the client never
+  produces. The default is now `["title", "status"]`.
+- Excel client documentation: omitting `worksheet_name` uses the first visible sheet without
+  a warning; only a missing or hidden named sheet is warned about.
 - Excel client: an update no longer cuts text longer than 255 characters in the file. Such
   text reaches TestBench shortened to 252 characters plus `...`; sent back unchanged, it
   used to replace the full text in the cell.

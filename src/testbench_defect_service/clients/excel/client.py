@@ -16,6 +16,7 @@ from testbench_defect_service.clients.excel.config import (
     EFFECTIVE_CONFIG,
     ExcelDefectClientConfig,
     ProjectConfig,
+    change_timestamps_problem,
     is_sync_hook_key,
     xls_access_problem,
 )
@@ -29,6 +30,7 @@ from testbench_defect_service.clients.excel.file_utils import (
     write_defect_row,
 )
 from testbench_defect_service.clients.excel.ids import (
+    defect_id_pattern,
     describe_ambiguous_id,
     describe_duplicated_id_rows,
     duplicated_ids,
@@ -971,6 +973,7 @@ class ExcelDefectClient(AbstractDefectClient):
 
         logger.debug("Merging project-specific config for project '%s'", project)
         self._require_an_xls_decision(project, overrides)
+        self._keep_change_timestamps_client_wide(project, overrides)
         merged_config = self.config.model_dump()
         for override in overrides:
             merged_config.update(override.model_dump(exclude_none=True))
@@ -994,6 +997,25 @@ class ExcelDefectClient(AbstractDefectClient):
             if override.readonly is not None:
                 readonly = override.readonly
         problem = xls_access_problem(file_type, readonly, f"project '{project}'")
+        if problem:
+            raise ServerError(problem)
+
+    def _keep_change_timestamps_client_wide(
+        self, project: str, overrides: list[ProjectConfig]
+    ) -> None:
+        """Refuse a project whose overrides switch change timestamps on or off.
+
+        TestBench asks `supports_changes_timestamps` once for the whole client. The config
+        model checks `[projects.<name>]` at startup; a `<Project>.properties` file is only
+        read here, so it is checked here.
+        """
+        column = None
+        for override in overrides:
+            if override.lastedit_column_no is not None:
+                column = override.lastedit_column_no
+        problem = change_timestamps_problem(
+            self.config.lastedit_column_no, column, f"project '{project}'"
+        )
         if problem:
             raise ServerError(problem)
 
@@ -1038,6 +1060,7 @@ class ExcelDefectClient(AbstractDefectClient):
         first_data_row = config.defects_data_starting_line
         first_number = first_defect_number(config)
         skipped_empty_rows = 0
+        row_ids: list[str] = []
         ambiguous_ids = self._report_ambiguous_ids(df, config, protocol)
 
         # The label is the row's offset among the data rows: the frame keeps blank rows, so
@@ -1059,6 +1082,7 @@ class ExcelDefectClient(AbstractDefectClient):
                         protocol_code=ProtocolCode.IMPORT_ERROR,
                     )
                 continue
+            row_ids.append(defect_id)
             if defect_id in ambiguous_ids:
                 continue
             defect = self._import_row(row, row_number, config, sync_context, protocol, first_number)
@@ -1066,6 +1090,7 @@ class ExcelDefectClient(AbstractDefectClient):
                 defects.append(defect)
 
         location = f" in '{file_name}'" if file_name else ""
+        self._report_no_id_in_format(row_ids, config, protocol, location)
         if skipped_empty_rows:
             logger.debug("Skipped %d empty row(s)%s", skipped_empty_rows, location)
         # In a workbook whose deletes clear rows, an empty row is what a delete leaves behind:
@@ -1078,6 +1103,34 @@ class ExcelDefectClient(AbstractDefectClient):
             )
 
         return defects
+
+    @staticmethod
+    def _report_no_id_in_format(
+        row_ids: list[str],
+        config: ExcelDefectClientConfig,
+        protocol: Protocol | None,
+        location: str,
+    ) -> None:
+        """Fail the read when rows carry ids but not one of them is in the configured format.
+
+        Each row is already rejected on its own, but as row errors only: the sync then looks
+        successful while it imported nothing. When no id fits, the id settings are the likelier
+        culprit than every single row, so this says so with a general `NO_DEFECT_FOUND`.
+        """
+        if not row_ids or protocol is None:
+            return
+        pattern = defect_id_pattern(config)
+        if any(pattern.fullmatch(defect_id) for defect_id in row_ids):
+            return
+        digits = config.defect_id_digit_numbers
+        number = f"{digits} digit(s)" if digits > 0 else "a number"
+        message = (
+            f"No defect found{location}: none of the {len(row_ids)} defect id(s) is "
+            f"'{config.id_prefix}' followed by {number} (first id: '{row_ids[0]}'). "
+            "Check 'id_prefix' and 'defect_id_digit_numbers' in the configuration."
+        )
+        logger.error(message)
+        protocol.add_general_error(message, protocol_code=ProtocolCode.NO_DEFECT_FOUND)
 
     def _import_row(  # noqa: PLR0913
         self,

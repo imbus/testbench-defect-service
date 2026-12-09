@@ -138,7 +138,7 @@ values        = ["open", "in_progress", "closed"]
 | ------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------- |
 | `excel_file_path` | String | Root directory containing one subdirectory per project.                                                                                                                       | **Yes**          | —                  |
 | `file_type`       | String | Extension of the defect file inside each project directory, including the dot (`".xlsx"`, `".xls"`, `".csv"`, `".tsv"`, `".txt"`). Any other value is rejected at startup; `".xls"` requires `readonly = true`. | **Yes**          | —                  |
-| `worksheet_name`  | String | Worksheet to read. Ignored for delimited files. When omitted — or when the sheet is missing or hidden — the first**visible** sheet is used and a warning is reported. | No                     | first visible sheet |
+| `worksheet_name`  | String | Worksheet to read. Ignored for delimited files. When omitted, the first **visible** sheet is used. When the named sheet is missing or hidden, the first visible sheet is used instead and a warning is reported. | No                     | first visible sheet |
 | `separator`       | String | Single character separating values in`.csv` / `.txt` files. `.tsv` always uses a tab.                                                                                   | For`.csv` / `.txt` | —                  |
 | `escape_formulas` | Boolean | In `.csv` / `.tsv` / `.txt` files, write a value that Excel would run as a formula with a leading `'`. See [Formula injection](#formula-injection). | No | `true` |
 | `delete_mode` | String | How a delete changes an `.xlsx` workbook: `"clear"` empties the defect's row, `"remove"` takes the row out. Delimited files always lose the row. See [Writing behavior](#writing-behavior). Legacy spelling `deleteMode`. | No | `"clear"` |
@@ -181,7 +181,7 @@ A row the service cannot identify — one that has content but no defect ID, or 
 
 | Option             | Type           | Description                                                                                                                                                                                    | Required | Default                           |
 | ------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------- |
-| `attributes`     | List           | Fields shown in the extended defect view. Use logical field names (`title`, `status`, `description`, …) or user-defined attribute names.                                                | No       | `["title", "status", "isOpen"]` |
+| `attributes`     | List           | Fields shown in the extended defect view. Use logical field names (`title`, `status`, `description`, …) or user-defined attribute names.                                                | No       | `["title", "status"]`           |
 | `control_fields` | List of tables | Columns whose values are restricted to a fixed list, optionally with a transition workflow. Required for`status`, `priority` and `classification`. See [Control fields](#control-fields). | No       | `[]`                            |
 | `udfs`           | List of tables | User-defined attributes. See[User-defined attributes](#user-defined-attributes-udfs).                                                                                                           | No       | `[]`                            |
 
@@ -371,6 +371,8 @@ Writing the last-edited value:
 
 Setting `lastedit_column_no = 0` disables change timestamps for the whole client, and TestBench then treats every defect as potentially changed. Rows are then not checked for a date.
 
+TestBench asks once, for the whole client, whether defects carry change timestamps. A project can therefore move the last-edited column, but it cannot switch the timestamps on or off: a `[projects.<name>]` block that sets `lastedit_column_no` to `0` while the global value is above `0` (or the other way round) is rejected at startup, and a `<Project>.properties` file that does so makes the project fail when it is read.
+
 ---
 
 ## Defect IDs
@@ -391,6 +393,8 @@ When the next number no longer fits into `defect_id_digit_numbers`, creating a d
 
 On import an ID must be `id_prefix` followed by exactly `defect_id_digit_numbers` digits, with optional spaces in between — the check the legacy connector made. With the settings above `BUG0007` and `BUG 0007` are imported; `BUG7`, `BUG00007` and `ISSUE0007` are skipped with an `IMPORT_ERROR`. A digit count of `0` accepts a number of any length. An ID numbered below `defect_id_starting_value` is imported with an `IMPORT_WARNING`.
 
+If the file has rows with IDs but **not one** of them is in this format, the synchronization fails with a general `NO_DEFECT_FOUND` error that names the expected format and the first ID found. In that case `id_prefix` or `defect_id_digit_numbers` almost certainly does not match the file — a removed setting falls back to the defaults `"BUG"` and `4`, and the prefix is case-sensitive. A file with no defects yet is not affected.
+
 :::warning
 Defect IDs must be unique and non-empty. A row with an empty ID, and every row sharing an ID with another row, is reported as an import error and skipped — the rest of the file still synchronizes. An update or delete aimed at an ID that several rows use is refused rather than applied to one of them, because the others would stay behind as stale copies of the same defect. Do not renumber existing IDs — TestBench uses the ID to track defect identity across syncs.
 :::
@@ -410,7 +414,7 @@ Parsing a large spreadsheet on every request is expensive, so parsed files are k
 
 ## Per-project overrides
 
-Any top-level option can be overridden for a specific project:
+Any top-level option can be overridden for a specific project. The one limit is `lastedit_column_no`: a project can move the column but not switch change timestamps on or off (see [Date handling](#date-handling)).
 
 ```toml
 # config.toml
