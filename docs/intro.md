@@ -61,6 +61,7 @@ The backend is selected via the `client_class` configuration key and can be swit
 - **New here?** Start with the [Installation](getting-started/installation.md) and [Quickstart](getting-started/quickstart.md) guides.
 - **Configuring the service?** See the [Configuration](configuration.md) page.
 - **Choosing a client?** Check the [Clients overview](clients/index.md), then dive into [JSONL](clients/jsonl-client.md) or [Jira](clients/jira-client.md).
+- **Migrating from the legacy Defect Service or upgrading?** See the [Migration](migration.md) page.
 - **Running as a Windows service?** See the [Windows service guide](windows-service-installation.md).
 - **CLI reference?** See the [CLI commands](cli.md) page.
 

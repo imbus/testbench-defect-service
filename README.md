@@ -57,6 +57,7 @@ Full documentation is available on the [TestBench Ecosystem documentation site](
 - [CLI Commands](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/cli)
 - [Clients overview](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/clients/)
 - [TestBench Integration](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/testbench-integration)
+- [Migration](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/migration)
 
 ## Contributing
 
