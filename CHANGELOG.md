@@ -6,38 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ------------------------------------------------
 
-## [Unreleased]
-
-### Fixed
-
-- Installing with pip on Python 3.15 for Windows failed without Microsoft C++
-  Build Tools, because PyYAML has no Python 3.15 wheel and its source build needs
-  a C compiler. PyYAML is no longer a dependency: the Swagger UI and OpenAPI spec
-  under `/docs` are now served by the service itself instead of `sanic-ext`, and
-  `pre-commit` (which needs PyYAML) is left out of the `dev` extra on Python 3.15.
-  Install it separately there, for example with `pipx install pre-commit`.
-
-### Removed
-
-- The `sanic-ext` dependency, including its automatic `HEAD`/`OPTIONS` handlers.
-
----
-
-## [0.3.1][0.3.1] 11.11.2026
-
-### Fixed
-
-- Jira: creating or updating an issue wrote every user-defined field the defect
-  carried, including fields not configured for synchronization in TestBench. Only
-  the user-defined fields configured for synchronization are written now.
-- Jira: a defect without a title or description was synced with the literal text
-  `None` as the Jira summary or description. Both now map to an empty string.
-
----
-
-## [Unreleased]
+## [0.3.3][0.3.3] 10.12.2026
 
 ### Added
+
 - Jira credentials can be read from secret files: every credential environment variable
   (`JIRA_PASSWORD`, `JIRA_BEARER_TOKEN`, `JIRA_OAUTH2_CLIENT_SECRET`,
   `JIRA_OAUTH1_ACCESS_TOKEN`, `JIRA_OAUTH1_ACCESS_TOKEN_SECRET`, `JIRA_OAUTH1_KEY_CERT`)
@@ -49,8 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plain text.
 - `set-client-credential` CLI command to set or replace a client credential in `.env`
   (plain text or DPAPI-encrypted), e.g. to rotate the Jira password.
+- Jira: per-TestBench-project defect JQL. A new `itb_projects` table, keyed by the
+  TestBench project name, sets a `defect_jql` that takes precedence over the Jira project
+  and the global `defect_jql`. Useful when several TestBench projects sync against the
+  same Jira project but need to see different issues.
+- Migration page in the documentation: the procedure for migrating from the legacy
+  Defect Service moved there from TestBench Integration, and it describes how to move
+  Jira credentials out of `config.toml`.
 
 ### Changed
+
 - The configuration wizard stores every Jira credential in `.env` instead of
   `config.toml`, and moves credentials found in an existing `config.toml` into `.env`.
 - A credential set in the environment or a `_FILE` now overrides the value in
@@ -67,9 +47,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other existing settings as prompt defaults.
 - The wizard asks for the OAuth2 refresh token with a masked prompt.
 
+### Fixed
+
+- Jira: `projects.<name>.defect_jql` was ignored when fetching defects and the global
+  `defect_jql` was always used. The per-project value is honoured now.
+- Jira: a rejected login that Jira answered with an HTML error page put that page twice
+  into the error message. Connection failures now carry a one-line reason: the page's
+  `<title>` for an HTML response, otherwise the first line of the error text (at most
+  200 characters).
+- The service failed to start with `Route already registered: docs/openapi.json [GET]`
+  when an installation upgraded in place still had the old `sanic-ext` package
+  installed. Sanic no longer loads `sanic-ext` automatically.
+
 ### Security
+
 - `.env` and the OAuth2 token cache (`tmp/oauth2_tokens.toml`) are created readable and
   writable by the owner only on Linux and macOS.
+
+---
+
+## [0.3.2][0.3.2] 23.11.2026
+
+### Added
+
+- Support for Python 3.14 and 3.15.
+
+### Changed
+
+- Python 3.11 is now the minimum supported version.
+
+### Fixed
+
+- Installing with pip on Python 3.15 for Windows failed without Microsoft C++
+  Build Tools, because PyYAML has no Python 3.15 wheel and its source build needs
+  a C compiler. PyYAML is no longer a dependency: the Swagger UI and OpenAPI spec
+  under `/docs` are now served by the service itself instead of `sanic-ext`, and
+  `pre-commit` (which needs PyYAML) is left out of the `dev` extra on Python 3.15.
+  Install it separately there, for example with `pipx install pre-commit`.
+
+### Removed
+
+- Support for Python 3.10.
+- The `sanic-ext` dependency, including its automatic `HEAD`/`OPTIONS` handlers.
+- The `tomli` dependency: the service uses `tomllib` from the standard library.
+
+---
+
+## [0.3.1][0.3.1] 11.11.2026
+
+### Fixed
+
+- Jira: creating or updating an issue wrote every user-defined field the defect
+  carried, including fields not configured for synchronization in TestBench. Only
+  the user-defined fields configured for synchronization are written now.
+- Jira: a defect without a title or description was synced with the literal text
+  `None` as the Jira summary or description. Both now map to an empty string.
+
+---
 
 ## [0.3.0][0.3.0] 30.07.2026
 
@@ -160,6 +194,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI entry point (`testbench-defect-service`) with `init`, `start`, and `set-credentials` commands.
 - `jira` optional dependency group for Jira backend support.
 
+[0.3.3]: https://github.com/imbus/testbench-defect-service/releases/tag/v0.3.3
+[0.3.2]: https://github.com/imbus/testbench-defect-service/releases/tag/v0.3.2
 [0.3.1]: https://github.com/imbus/testbench-defect-service/releases/tag/v0.3.1
 [0.3.0]: https://github.com/imbus/testbench-defect-service/releases/tag/v0.3.0
 [0.2.0]: https://github.com/imbus/testbench-defect-service/releases/tag/v0.2.0
