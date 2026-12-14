@@ -589,6 +589,43 @@ def handle_existing_list_of_models(
     return result
 
 
+def _add_items(
+    items: list[Any],
+    ask_item: Callable[[Any], Any],
+    add_prompt: str,
+    add_another_prompt: str,
+) -> Any:
+    """Ask whether to add an item until the user says no, appending each new item to *items*.
+
+    *ask_item* asks for one item: given None it asks for a new one, given an item it asks
+    for that item again with its answers as defaults; it answers None when cancelled.
+
+    Returns:
+        *items*; `BACK` when the user went back from the first of these questions; None
+        when cancelled. Going back from a later question asks the last new item again.
+    """
+    kept = len(items)
+    while True:
+        click.echo()
+        prompt_text = add_another_prompt if items else add_prompt
+        should_add = ask(questionary.confirm(prompt_text, default=False))
+        if should_add is None:
+            return None
+        if should_add is BACK:
+            if len(items) == kept:
+                return BACK
+            previous = items.pop()
+        elif should_add:
+            previous = None
+        else:
+            return items
+
+        item = ask_item(previous)
+        if item is None:
+            return None
+        items.append(item)
+
+
 def prompt_list_of_models(
     item_class: type[BaseModel],
     item_label: str,
@@ -610,38 +647,26 @@ def prompt_list_of_models(
     add_prompt = schema_extra.get("add_prompt", f"Would you like to add a {item_label}?")
     add_another_prompt = schema_extra.get("add_another_prompt", f"Add another {item_label}?")
 
-    result: list[dict] = []
-
-    if existing:
-        existing_result = handle_existing_list_of_models(
-            existing, item_class, item_label, schema_extra.get("item_summary")
-        )
-        if existing_result is None or existing_result is BACK:
-            return existing_result
-        result = existing_result
-
-    prompt_text = add_prompt if not result else add_another_prompt
-
     while True:
-        click.echo()
-        question = questionary.confirm(prompt_text, default=False)
-        # Only the list's first question leads back to the field before the list.
-        first_question = not existing and not result
-        should_add = ask(question) if first_question else question.unsafe_ask()
-        if should_add is None or should_add is BACK:
-            return should_add
-        if not should_add:
-            break
+        result: list[dict] = []
+        if existing:
+            existing_result = handle_existing_list_of_models(
+                existing, item_class, item_label, schema_extra.get("item_summary")
+            )
+            if existing_result is None or existing_result is BACK:
+                return existing_result
+            result = existing_result
 
-        click.echo(f"\n--- New {item_label} {len(result) + 1} ---")
-        item_config = prompt_model_fields(item_class, existing_config=None, section_label=None)
-        if item_config is None:
-            return None
+        def _ask_item(previous: dict | None, result: list[dict] = result) -> dict | None:
+            heading = "New" if previous is None else "Back to"
+            click.echo(f"\n--- {heading} {item_label} {len(result) + 1} ---")
+            return prompt_model_fields(item_class, existing_config=previous, section_label=None)
 
-        result.append(item_config)
-        prompt_text = add_another_prompt
-
-    return result
+        added = _add_items(result, _ask_item, add_prompt, add_another_prompt)
+        # Back from the first add question after existing items asks about those again.
+        if added is BACK and existing:
+            continue
+        return cast("list[dict] | None", added)
 
 
 def handle_existing_dict_of_models(
@@ -650,7 +675,7 @@ def handle_existing_dict_of_models(
     """Handle existing dict of models for editing/removal.
 
     Returns:
-        Dictionary of configured items, or None if user cancelled
+        Dictionary of configured items, `BACK` if the user went back, or None if cancelled
     """
 
     result: dict[str, dict] = {}
@@ -662,9 +687,9 @@ def handle_existing_dict_of_models(
         click.echo(f"  {key}")
 
     click.echo()
-    action = prompt_for_existing_items_action(item_label)
-    if action is None:
-        return None
+    action = prompt_for_existing_items_action(item_label, allow_back=True)
+    if action is None or action is BACK:
+        return action
 
     if action == "remove_all":
         return result
@@ -743,37 +768,34 @@ def prompt_dict_of_models(
     add_prompt = schema_extra.get("add_prompt", f"Would you like to add a {item_label}?")
     add_another_prompt = schema_extra.get("add_another_prompt", f"Add another {item_label}?")
 
-    result: dict[str, dict] = {}
-
-    if existing:
-        existing_result = handle_existing_dict_of_models(existing, item_class, item_label)
-        if existing_result is None:
-            return None
-        result = existing_result
-
-    prompt_text = add_prompt if not result else add_another_prompt
-
     while True:
-        click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
-        if should_add is None:
-            return None
-        if not should_add:
-            break
+        result: dict[str, dict] = {}
+        if existing:
+            existing_result = handle_existing_dict_of_models(existing, item_class, item_label)
+            if existing_result is None or existing_result is BACK:
+                return existing_result
+            result = existing_result
 
-        key = prompt_for_new_unique_key(key_label, result)
-        if key is None:
-            return None
+        def _ask_item(
+            previous: tuple[str, dict] | None, result: dict[str, dict] = result
+        ) -> tuple[str, dict] | None:
+            if previous is None:
+                key = prompt_for_new_unique_key(key_label, result)
+                if key is None:
+                    return None
+            else:
+                key = previous[0]
+            click.echo(f"--- Configure {item_label} for '{key}' ---")
+            item_config = prompt_model_fields(
+                item_class, existing_config=None if previous is None else previous[1]
+            )
+            return None if item_config is None else (key, item_config)
 
-        click.echo(f"--- Configure {item_label} for '{key}' ---")
-        item_config = prompt_model_fields(item_class)
-        if item_config is None:
-            return None
-
-        result[key] = item_config
-        prompt_text = add_another_prompt
-
-    return result
+        items = list(result.items())
+        added = _add_items(items, _ask_item, add_prompt, add_another_prompt)
+        if added is BACK and existing:
+            continue
+        return added if added is None or added is BACK else dict(added)
 
 
 def prompt_plain_dict_value(
@@ -812,7 +834,7 @@ def handle_existing_plain_dict(
     """Handle existing plain dict entries for editing/removal.
 
     Returns:
-        Updated dict, or None if user cancelled
+        Updated dict, `BACK` if the user went back, or None if cancelled
     """
     result: dict[str, Any] = {}
 
@@ -822,9 +844,9 @@ def handle_existing_plain_dict(
         click.echo(f"  {key}: {value}")
 
     click.echo()
-    action = prompt_for_existing_items_action(item_label)
-    if action is None:
-        return None
+    action = prompt_for_existing_items_action(item_label, allow_back=True)
+    if action is None or action is BACK:
+        return action
 
     if action == "remove_all":
         return result
@@ -884,38 +906,38 @@ def prompt_key_value_dict(
     else:
         value_hint = getattr(value_type, "__name__", str(value_type))
 
-    result: dict[str, Any] = {}
-
-    if existing:
-        existing_result = handle_existing_plain_dict(existing, value_type, value_hint, item_label)
-        if existing_result is None:
-            return None
-        result = existing_result
-
     add_prompt = schema_extra.get("add_prompt", f"Would you like to add a {item_label} entry?")
     add_another_prompt = schema_extra.get("add_another_prompt", f"Add another {item_label} entry?")
-    prompt_text = add_prompt if not result else add_another_prompt
 
     while True:
-        click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
-        if should_add is None:
-            return None
-        if not should_add:
-            break
+        result: dict[str, Any] = {}
+        if existing:
+            existing_result = handle_existing_plain_dict(
+                existing, value_type, value_hint, item_label
+            )
+            if existing_result is None or existing_result is BACK:
+                return existing_result
+            result = existing_result
 
-        key = prompt_for_new_unique_key(key_label, result)
-        if key is None:
-            return None
+        def _ask_item(
+            previous: tuple[str, Any] | None, result: dict[str, Any] = result
+        ) -> tuple[str, Any] | None:
+            if previous is None:
+                key = prompt_for_new_unique_key(key_label, result)
+                if key is None:
+                    return None
+            else:
+                key = previous[0]
+            value = prompt_plain_dict_value(
+                key, value_type, value_hint, None if previous is None else previous[1]
+            )
+            return None if value is None else (key, value)
 
-        value = prompt_plain_dict_value(key, value_type, value_hint, None)
-        if value is None:
-            return None
-
-        result[key] = value
-        prompt_text = add_another_prompt
-
-    return result
+        items = list(result.items())
+        added = _add_items(items, _ask_item, add_prompt, add_another_prompt)
+        if added is BACK and existing:
+            continue
+        return added if added is None or added is BACK else dict(added)
 
 
 def is_list_of_models(field_info: FieldInfo) -> bool:
@@ -1151,7 +1173,8 @@ def handle_nested_model(
     """Handle a direct BaseModel field by recursing into prompt_model_fields.
 
     For optional fields, asks the user whether to configure the nested section.
-    Returns the configured dict, an empty sentinel (skip), or None if cancelled.
+    Returns the configured dict, an empty sentinel (skip), `BACK` if the user went back
+    from that question, or None if cancelled.
     """
     field_type = get_field_type(field_info)
     is_optional = not field_info.is_required()
@@ -1159,11 +1182,13 @@ def handle_nested_model(
 
     if is_optional:
         click.echo()
-        configure_it = questionary.confirm(
-            f"Configure '{description}'? (optional — press N to skip)", default=False
-        ).unsafe_ask()
-        if configure_it is None:
-            return None
+        configure_it = ask(
+            questionary.confirm(
+                f"Configure '{description}'? (optional — press N to skip)", default=False
+            )
+        )
+        if configure_it is None or configure_it is BACK:
+            return configure_it
         if not configure_it:
             return {}  # sentinel: field will not be added to config_dict
 
@@ -1376,7 +1401,8 @@ def resolve_field_problem(
         assignments = ", ".join(
             f"{name} = {_format_fix_value(value)}" for name, value in fix.items()
         )
-        if questionary.confirm(f"Set {assignments} instead?", default=True).unsafe_ask():
+        # Going back from the offer asks the field again, as declining it does.
+        if ask(questionary.confirm(f"Set {assignments} instead?", default=True)) is True:
             config_dict.update(fix)
             click.echo(f"✓ Set {assignments}")
             return True
@@ -1442,8 +1468,8 @@ def _prompt_one_field(  # noqa: PLR0911, PLR0913
 
     if is_nested_model(field_info):
         nested_result = handle_nested_model(field_name, field_info, field_value)
-        if nested_result is None:
-            return None
+        if nested_result is None or nested_result is BACK:
+            return nested_result
         # An empty dict means the user skipped the optional nested model.
         return nested_result if nested_result else _MISSING
 

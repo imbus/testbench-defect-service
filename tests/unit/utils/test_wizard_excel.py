@@ -5,12 +5,14 @@ stand-in that answers prompts by matching on the question text and records every
 that was asked.
 """
 
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
 import questionary
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from pydantic import BaseModel, Field
 
 from testbench_defect_service.cli import print_wizard_banner
 from testbench_defect_service.clients.excel.config import (
@@ -37,6 +39,9 @@ class WizardScript:
     substring occurs in the question text is consumed and its answer returned, so listing
     the same substring twice answers two successive occurrences differently. Unmatched
     prompts fall back to the question's own default (``False`` for confirmations).
+
+    A prompt answers `wizard.BACK` only when it was asked through `wizard.ask`, as in a
+    real terminal, where the back key does nothing at a prompt that does not bind it.
     """
 
     def __init__(self, rules: list[tuple[str, Any]] | None = None, max_prompts: int = 200):
@@ -70,16 +75,21 @@ class WizardScript:
         script = self
 
         class _Answer:
-            def __init__(self, value: Any):
+            def __init__(self, message: str, value: Any):
+                self._message = message
                 self._value = value
+                # `wizard.ask` binds the back key here.
+                self.application = SimpleNamespace(key_bindings=None)
 
             def unsafe_ask(self) -> Any:
+                if self._value is wizard.BACK and self.application.key_bindings is None:
+                    raise AssertionError(f"the back key is not bound at {self._message!r}")
                 return self._value
 
         def _make(kind: str, fallback: Any):
             def _prompt(message: str, *_args: Any, **kwargs: Any) -> _Answer:
                 default = kwargs.get("default", fallback)
-                return _Answer(script._answer(kind, message, default))
+                return _Answer(message, script._answer(kind, message, default))
 
             return _prompt
 
@@ -550,6 +560,28 @@ class TestDeprecatedTransitionsStartSelected:
         assert result["transitions"] == list(self.LEGACY)
 
 
+class _Mirror(BaseModel):
+    url: str = Field(description="Mirror URL")
+
+
+class _Server(BaseModel):
+    """A model with every kind of field that asks a yes/no question to start."""
+
+    host: str = Field(description="Host name")
+    proxy: _Mirror | None = Field(default=None, description="Proxy settings")
+    mirrors: list[_Mirror] = Field(
+        default_factory=list, description="Mirrors", json_schema_extra={"item_label": "Mirror"}
+    )
+    projects: dict[str, _Mirror] = Field(
+        default_factory=dict,
+        description="Projects",
+        json_schema_extra={"item_label": "Project", "key_label": "Project key"},
+    )
+    labels: dict[str, str] = Field(
+        default_factory=dict, description="Labels", json_schema_extra={"item_label": "Label"}
+    )
+
+
 class TestBackKey:
     """Ctrl+B answers BACK, and the wizard returns to the previous question."""
 
@@ -691,6 +723,138 @@ class TestBackKey:
         assert result is not None
         assert result["transitions"] == []
         assert len(script.matching("Allowed values")) == 2
+
+    def test_the_key_answers_back_in_a_real_yes_no_prompt(self):
+
+        with create_pipe_input() as pipe:
+            question = questionary.confirm("Add?", input=pipe, output=DummyOutput())
+            pipe.send_text("\x02")  # Ctrl+B
+            assert wizard.ask(question) is wizard.BACK
+
+    def test_back_from_an_optional_section_returns_to_the_field_before(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("Host name", "a"),
+                ("Configure 'Proxy settings'", wizard.BACK),
+                ("Host name", "b"),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(_Server)
+
+        assert result == {"host": "b", "mirrors": [], "projects": {}, "labels": {}}
+        assert len(script.matching("Host name")) == 2
+
+    @pytest.mark.parametrize(
+        ("question", "before"),
+        [
+            ("add a Mirror", "Configure 'Proxy settings'"),
+            ("add a Project", "add a Mirror"),
+            ("add a Label entry", "add a Project"),
+        ],
+    )
+    def test_back_from_the_first_add_question_returns_to_the_field_before(
+        self, monkeypatch, question, before
+    ):
+        script = WizardScript([("Host name", "a"), (question, wizard.BACK)]).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(_Server)
+
+        assert result is not None
+        assert len(script.matching(before)) == 2
+        assert len(script.matching(question)) == 2
+
+    def test_back_from_add_another_asks_the_last_list_item_again(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("add a Mirror", True),
+                ("Mirror URL", "u1"),
+                ("Add another Mirror", wizard.BACK),
+                ("Mirror URL", "u2"),
+            ]
+        ).install(monkeypatch)
+        asked = self._record_text_defaults(monkeypatch)
+
+        result = wizard.prompt_list_of_models(_Mirror, "Mirror")
+
+        assert result == [{"url": "u2"}]
+        assert [default for message, default in asked if "Mirror URL" in message][1] == "u1"
+        assert len(script.matching("Add another Mirror")) == 2
+
+    def test_back_from_add_another_asks_the_last_dict_item_again(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("add a Project", True),
+                ("Project key", "P1"),
+                ("Mirror URL", "u1"),
+                ("Add another Project", wizard.BACK),
+                ("Mirror URL", "u2"),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_dict_of_models(_Mirror, "Project", "Project key")
+
+        assert result == {"P1": {"url": "u2"}}
+        assert len(script.matching("Project key")) == 1
+
+    def test_back_from_add_another_asks_the_last_entry_value_again(self, monkeypatch):
+        WizardScript(
+            [
+                ("add a Label entry", True),
+                ("Key", "team"),
+                ("Value for 'team'", "red"),
+                ("Add another Label entry", wizard.BACK),
+                ("Value for 'team'", "blue"),
+            ]
+        ).install(monkeypatch)
+        asked = self._record_text_defaults(monkeypatch)
+
+        result = wizard.prompt_key_value_dict(str, "Label")
+
+        assert result == {"team": "blue"}
+        assert [default for message, default in asked if "Value for" in message][1] == "red"
+
+    @pytest.mark.parametrize(
+        ("prompt", "question"),
+        [
+            (lambda: wizard.prompt_list_of_models(_Mirror, "Mirror", [{"url": "u"}]), "Mirror"),
+            (
+                lambda: wizard.prompt_dict_of_models(
+                    _Mirror, "Project", existing={"P": {"url": "u"}}
+                ),
+                "Project",
+            ),
+            (lambda: wizard.prompt_key_value_dict(str, "Label", existing={"k": "v"}), "Label"),
+        ],
+    )
+    def test_back_after_existing_items_asks_about_them_again(self, monkeypatch, prompt, question):
+        script = WizardScript(
+            [
+                (f"existing {question}s", "keep_all"),
+                (f"Add another {question}", wizard.BACK),
+                (f"existing {question}s", "remove_all"),
+            ]
+        ).install(monkeypatch)
+
+        assert not prompt()
+        assert len(script.matching(f"existing {question}s")) == 2
+
+    def test_back_from_the_offered_fix_asks_the_field_again(self, monkeypatch):
+        script = WizardScript(
+            [
+                EXCEL_PATH_RULE,
+                TestXlsNeedsReadonlyRightAway.WRITABLE,
+                TestXlsNeedsReadonlyRightAway.XLS,
+                ("Set readonly = true", wizard.BACK),
+                ("Type of the defect file", ".xlsx"),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert result is not None
+        assert result["file_type"] == ".xlsx"
+        assert len(script.matching("Type of the defect file")) == 2
 
     def test_the_wizard_banner_names_the_key(self, capsys):
 
