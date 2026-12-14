@@ -35,6 +35,14 @@ SCHEMA_KEYS = {
 }
 
 
+#: Name of an optional classmethod on a config class that checks a field's answer against the
+#: answers given before it: ``(field_name, answers) -> (message, fix) | None``. Model
+#: validators only report a combination once the whole model is filled in; this hook lets
+#: the wizard catch it right after the field is asked. *fix* maps earlier fields to values
+#: that resolve the problem, which the wizard offers to apply, or is empty.
+WIZARD_FIELD_CHECK = "wizard_field_problem"
+
+
 class FieldPromptOptions(TypedDict, total=False):
     label: str
     default: Any
@@ -1114,9 +1122,8 @@ def prompt_single_field(  # noqa: C901, PLR0912, PLR0913
             )
             if not is_valid:
                 click.echo(f"❌ {error_message}" if error_message else "❌ Invalid value")
-                continue
-
-            return answer
+            elif resolve_field_problem(config_class, field_name, answer, config_dict):
+                return answer
 
         except (ValueError, TypeError) as e:
             if is_sensitive_field(field_name, field_info):
@@ -1126,6 +1133,43 @@ def prompt_single_field(  # noqa: C901, PLR0912, PLR0913
             else:
                 click.echo(f"❌ Error processing field '{field_name}': {e}")
             return None
+
+
+def _format_fix_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return repr(value) if isinstance(value, str) else str(value)
+
+
+def resolve_field_problem(
+    config_class: type[BaseModel],
+    field_name: str,
+    answer: Any,
+    config_dict: dict[str, Any],
+) -> bool:
+    """Check *answer* against the earlier answers with the class's `WIZARD_FIELD_CHECK` hook.
+
+    Returns True when the answer can be kept: there is no problem, or the user accepted the
+    offered fix, which is then applied to *config_dict*. False means ask the field again.
+    """
+    check = getattr(config_class, WIZARD_FIELD_CHECK, None)
+    if check is None:
+        return True
+    problem = check(field_name, {**config_dict, field_name: answer})
+    if problem is None:
+        return True
+    message, fix = problem
+    click.echo(f"❌ {message}")
+    if fix:
+        assignments = ", ".join(
+            f"{name} = {_format_fix_value(value)}" for name, value in fix.items()
+        )
+        if questionary.confirm(f"Set {assignments} instead?", default=True).unsafe_ask():
+            config_dict.update(fix)
+            click.echo(f"✓ Set {assignments}")
+            return True
+    click.echo(f"Choose another value for {field_name}.")
+    return False
 
 
 def validate_field_value(

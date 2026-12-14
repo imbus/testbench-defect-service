@@ -743,6 +743,23 @@ class ExcelDefectClientConfig(_ExcelSettings):
     buffer_max_age_minutes: float = _setting("buffer_max_age_minutes", 1440.0)
     buffer_max_size_mib: float = _setting("buffer_max_size_mib", 1024.0)
 
+    @classmethod
+    def wizard_field_problem(
+        cls, field_name: str, answers: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Catch `.xls` with readonly = false in the wizard as soon as the file type is chosen.
+
+        `_require_an_xls_decision` only runs once every field is answered. The wizard asks
+        `readonly` before `file_type`, so the combination is known here; see
+        `utils.wizard.WIZARD_FIELD_CHECK`.
+        """
+        if field_name != "file_type" or "readonly" not in answers:
+            return None
+        problem = xls_access_problem(
+            normalize_file_type(answers.get("file_type")), answers["readonly"], "file_type"
+        )
+        return (problem, {"readonly": True}) if problem else None
+
     @property
     def explicit_readonly(self) -> bool | None:
         """`readonly` as configured, or None when only the default applies."""

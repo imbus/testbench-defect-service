@@ -330,3 +330,65 @@ class TestDescribeListItem:
 
     def test_item_without_values_keeps_plain_label(self):
         assert wizard.describe_list_item({}, "T", 2) == "T 2"
+
+
+class TestXlsNeedsReadonlyRightAway:
+    """`.xls` with readonly = false is caught at the file type, not after the last field."""
+
+    WRITABLE = ("may not write to the defect file", False)
+    XLS = ("Type of the defect file", ".xls")
+
+    def test_accepting_the_fix_keeps_xls_and_sets_readonly(self, monkeypatch, capsys):
+        script = WizardScript(
+            [EXCEL_PATH_RULE, self.WRITABLE, self.XLS, ("Set readonly = true", True)]
+        ).install(monkeypatch)
+        result = wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert result is not None
+        assert result["file_type"] == ".xls"
+        assert result["readonly"] is True
+        assert len(script.matching("Type of the defect file")) == 1
+        assert "Re-running" not in capsys.readouterr().out
+
+    def test_declining_the_fix_asks_the_file_type_again(self, monkeypatch, capsys):
+        script = WizardScript(
+            [
+                EXCEL_PATH_RULE,
+                self.WRITABLE,
+                self.XLS,
+                ("Set readonly = true", False),
+                ("Type of the defect file", ".xlsx"),
+            ]
+        ).install(monkeypatch)
+        result = wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert result is not None
+        assert result["file_type"] == ".xlsx"
+        assert result["readonly"] is False
+        assert len(script.matching("Type of the defect file")) == 2
+        output = capsys.readouterr().out
+        assert "cannot be written" in output
+        assert "Re-running" not in output
+
+    @pytest.mark.parametrize(
+        ("readonly", "file_type"), [(True, ".xls"), (False, ".xlsx"), (False, ".csv")]
+    )
+    def test_valid_combinations_are_not_questioned(self, monkeypatch, readonly, file_type):
+        script = WizardScript(
+            [
+                EXCEL_PATH_RULE,
+                ("may not write to the defect file", readonly),
+                ("Type of the defect file", file_type),
+            ]
+        ).install(monkeypatch)
+        result = wizard.prompt_model_fields(ExcelDefectClientConfig)
+
+        assert result is not None
+        assert result["file_type"] == file_type
+        assert script.matching("Set readonly") == []
+
+    def test_check_ignores_other_fields_and_an_unanswered_readonly(self):
+        check = ExcelDefectClientConfig.wizard_field_problem
+        assert check("worksheet_name", {"readonly": False, "file_type": ".xls"}) is None
+        assert check("file_type", {"file_type": ".xls"}) is None
+        assert check("file_type", {"readonly": False, "file_type": "XLS"}) is not None

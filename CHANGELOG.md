@@ -12,6 +12,11 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Changed
 
+- Configuration wizard, Excel client: choosing file type `.xls` after answering that
+  TestBench may write to the file is reported right at the file type question, with the
+  offer to set `readonly = true`. Declining asks for the file type again. Before, the
+  combination was only rejected after the last question, and the whole client section was
+  asked again.
 - Configuration wizard: when editing or removing existing state transitions, each one is
   listed with its states, e.g. `State Transition 1 (NEW → Done)`, so a faulty transition can
   be picked out without scrolling back. Other unnamed list items show their values the same
