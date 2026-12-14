@@ -476,6 +476,8 @@ class ControlFields(BaseModel):
         json_schema_extra={
             "item_label": "State Transition",
             "item_summary": "{from_state} → {to_state}",
+            # With values configured, the wizard ticks the allowed changes per value.
+            "wizard_state_matrix": {"states_field": "values"},
             "add_prompt": "Would you like to add a state transition for this control field?",
             "add_another_prompt": "Add another state transition for this control field?",
         },

@@ -32,6 +32,8 @@ SCHEMA_KEYS = {
     "REQUIRED": "required",
     "PATH_TYPE": "path_type",  # "file" or "directory" (default: "directory")
     "WIZARD_CHOICES": "wizard_choices",  # subset of Literal values shown in the wizard
+    # list of from/to models picked per state from a sibling field (see prompt_state_transitions)
+    "STATE_MATRIX": "wizard_state_matrix",
 }
 
 
@@ -888,11 +890,108 @@ def is_nested_model(field_info: FieldInfo) -> bool:
     return is_basemodel_subclass(field_type)
 
 
+def _states_of(value: Any) -> list[str]:
+    """The distinct, non-empty states in *value* (a list or a comma-separated string)."""
+    raw = value.split(",") if isinstance(value, str) else (value or [])
+    states: list[str] = []
+    for item in raw:
+        state = str(item).strip()
+        if state and state not in states:
+            states.append(state)
+    return states
+
+
+def prompt_state_transitions(
+    states: list[str],
+    existing: list[dict | BaseModel] | None,
+    owner_label: str,
+    from_field: str = "from_state",
+    to_field: str = "to_state",
+) -> list[dict] | None:
+    """Pick the allowed transitions by ticking, for every state, the states it may change to.
+
+    Typing each transition as a from/to pair meant spelling every state again and gave no
+    overview. Here each state of *states* gets a checkbox of the other states; existing
+    transitions start ticked. Staying in the same state is always allowed, so it is not
+    offered. A transition whose states are no longer in *states* is dropped: the config
+    would refuse it.
+
+    Args:
+        states: The values the field can take, in the order they were configured
+        existing: The transitions configured so far
+        owner_label: Names the field in the prompts (e.g. the control field's name)
+        from_field: The item field that holds the state a transition leaves
+        to_field: The item field that holds the state a transition leads to
+
+    Returns:
+        The transitions as dicts, ordered by *states*; an empty list leaves the field
+        unrestricted. None if the user cancelled.
+    """
+    existing_pairs: list[tuple[str, str]] = []
+    dropped: list[str] = []
+    for item in existing or []:
+        item_dict = normalize_to_dict(item)
+        pair = (str(item_dict.get(from_field, "")), str(item_dict.get(to_field, "")))
+        if pair[0] in states and pair[1] in states:
+            existing_pairs.append(pair)
+        else:
+            dropped.append(f"{pair[0]} → {pair[1]}")
+
+    if dropped:
+        click.echo(
+            f"\n⚠️  Dropping transitions with states that are not values of '{owner_label}': "
+            + ", ".join(dropped)
+        )
+
+    click.echo()
+    restrict = questionary.confirm(
+        f"Restrict which state changes are allowed for '{owner_label}'?",
+        default=bool(existing_pairs),
+    ).ask()
+    if restrict is None:
+        return None
+    if not restrict:
+        return []
+
+    click.echo(
+        f"\n📌 For each '{owner_label}' value, select the values it may change to:"
+        "\n   ↑/↓ move, Space selects, Enter confirms. Keeping the same value is always allowed.\n"
+    )
+    result: list[dict] = []
+    for from_state in states:
+        selected: list[str] | None = questionary.checkbox(
+            f"'{from_state}' may change to:",
+            choices=[
+                Choice(
+                    title=to_state,
+                    value=to_state,
+                    checked=(from_state, to_state) in existing_pairs,
+                )
+                for to_state in states
+                if to_state != from_state
+            ],
+        ).ask()
+        if selected is None:
+            return None
+        result.extend({from_field: from_state, to_field: to_state} for to_state in selected)
+
+    if not result:
+        click.echo(
+            f"\nℹ️  No transition selected: '{owner_label}' may change to any value."  # noqa: RUF001
+        )
+    return result
+
+
 def handle_list_of_models(
     field_info: FieldInfo,
     field_value: Any,
+    config_dict: dict[str, Any] | None = None,
 ) -> list[dict] | None:
     """Handle list[BaseModel] fields (auto-detected by type).
+
+    A list marked with `wizard_state_matrix` is picked per state instead (see
+    `prompt_state_transitions`) once the field named there holds at least two states;
+    *config_dict* holds the answers of the enclosing model, where that field is looked up.
 
     Returns:
         The configured list, or None if cancelled
@@ -902,6 +1001,19 @@ def handle_list_of_models(
     args = get_args(field_type)
     item_class = args[0]
     item_label = schema_extra.get(SCHEMA_KEYS["ITEM_LABEL"], item_class.__name__)
+
+    matrix = schema_extra.get(SCHEMA_KEYS["STATE_MATRIX"])
+    if isinstance(matrix, dict) and config_dict is not None:
+        states = _states_of(config_dict.get(matrix.get("states_field", "values")))
+        if len(states) >= 2:  # noqa: PLR2004 - one state has nothing to change to
+            return prompt_state_transitions(
+                states,
+                field_value,
+                str(config_dict.get("name") or item_label),
+                matrix.get("from_field", "from_state"),
+                matrix.get("to_field", "to_state"),
+            )
+
     return prompt_list_of_models(item_class, item_label, field_value, schema_extra)
 
 
@@ -1208,7 +1320,7 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
                     continue
 
                 if is_list_of_models(field_info):
-                    result = handle_list_of_models(field_info, field_value)
+                    result = handle_list_of_models(field_info, field_value, config_dict)
                     if result is None:
                         return None
                     config_dict[field_name] = result

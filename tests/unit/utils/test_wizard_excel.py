@@ -115,9 +115,9 @@ class TestTransitionsAreControlFieldOnly:
                 ("Control field name", "status"),
                 ("Column number in the Excel file for this field", "7"),
                 ("Allowed values", "Open,Closed"),
-                ("add a state transition", True),
-                ("From State", "Open"),
-                ("To State", "Closed"),
+                ("Restrict which state changes", True),
+                ("'Open' may change to", ["Closed"]),
+                ("'Closed' may change to", []),
             ]
         ).install(monkeypatch)
         result = wizard.prompt_model_fields(ExcelDefectClientConfig)
@@ -133,9 +133,10 @@ class TestTransitionsAreControlFieldOnly:
         ]
         assert "transitions" not in result
 
-        transition_prompts = script.matching("transition")
-        assert transition_prompts
-        assert all("control field" in message.lower() for message in transition_prompts)
+        assert script.matching("may change to") == [
+            "'Open' may change to:",
+            "'Closed' may change to:",
+        ]
 
     def test_existing_legacy_transitions_are_preserved(self, monkeypatch):
         """Hiding a field from the wizard must not silently discard its configured value."""
@@ -330,3 +331,119 @@ class TestDescribeListItem:
 
     def test_item_without_values_keeps_plain_label(self):
         assert wizard.describe_list_item({}, "T", 2) == "T 2"
+
+
+class TestTransitionsArePickedPerState:
+    """With values configured, each value gets a checkbox of the values it may change to."""
+
+    STATES = ("New", "In Progress", "Done")
+
+    @staticmethod
+    def _record_checkboxes(monkeypatch) -> dict[str, list[tuple[str, bool]]]:
+        """Record, per checkbox question, its choices and whether each started ticked."""
+        offered: dict[str, list[tuple[str, bool]]] = {}
+        scripted = wizard.questionary.checkbox
+
+        def _checkbox(message: str, *args: Any, **kwargs: Any):
+            offered[message] = [(str(c.title), bool(c.checked)) for c in kwargs["choices"]]
+            return scripted(message, *args, **kwargs)
+
+        monkeypatch.setattr(wizard.questionary, "checkbox", _checkbox)
+        return offered
+
+    def test_every_state_offers_the_other_states(self, monkeypatch):
+        WizardScript(
+            [
+                ("Restrict which state changes", True),
+                ("'New' may change to", ["In Progress"]),
+                ("'In Progress' may change to", ["New", "Done"]),
+                ("'Done' may change to", []),
+            ]
+        ).install(monkeypatch)
+        offered = self._record_checkboxes(monkeypatch)
+
+        result = wizard.prompt_state_transitions(list(self.STATES), None, "status")
+
+        assert offered == {
+            "'New' may change to:": [("In Progress", False), ("Done", False)],
+            "'In Progress' may change to:": [("New", False), ("Done", False)],
+            "'Done' may change to:": [("New", False), ("In Progress", False)],
+        }
+        assert result == [
+            {"from_state": "New", "to_state": "In Progress"},
+            {"from_state": "In Progress", "to_state": "New"},
+            {"from_state": "In Progress", "to_state": "Done"},
+        ]
+
+    def test_existing_transitions_start_ticked_and_stale_ones_are_dropped(
+        self, monkeypatch, capsys
+    ):
+        script = WizardScript().install(monkeypatch)
+        offered = self._record_checkboxes(monkeypatch)
+        existing = [
+            {"from_state": "New", "to_state": "Done"},
+            Transition(from_state="Old", to_state="Done"),
+        ]
+
+        wizard.prompt_state_transitions(list(self.STATES), existing, "status")
+
+        assert ("Done", True) in offered["'New' may change to:"]
+        assert ("In Progress", False) in offered["'New' may change to:"]
+        assert "Old → Done" in capsys.readouterr().out
+        # Configured transitions make "restrict" the answer Enter keeps.
+        assert script.kinds_for("Restrict which state changes") == ["confirm"]
+
+    def test_declining_leaves_the_field_unrestricted(self, monkeypatch):
+        script = WizardScript([("Restrict which state changes", False)]).install(monkeypatch)
+
+        result = wizard.prompt_state_transitions(
+            list(self.STATES), [{"from_state": "New", "to_state": "Done"}], "status"
+        )
+
+        assert result == []
+        assert script.matching("may change to") == []
+
+    def test_cancelling_a_checkbox_cancels(self, monkeypatch):
+        WizardScript(
+            [("Restrict which state changes", True), ("'New' may change to", None)]
+        ).install(monkeypatch)
+
+        assert wizard.prompt_state_transitions(list(self.STATES), None, "status") is None
+
+    def test_existing_control_field_is_edited_per_state(self, monkeypatch):
+        WizardScript(
+            [
+                ("'New' may change to", ["Done"]),
+                ("'In Progress' may change to", []),
+                ("'Done' may change to", ["New"]),
+            ]
+        ).install(monkeypatch)
+        existing = {
+            "name": "status",
+            "column_number": 7,
+            "values": list(self.STATES),
+            "transitions": [{"from_state": "New", "to_state": "In Progress"}],
+        }
+
+        result = wizard.prompt_model_fields(ControlFields, existing_config=existing)
+
+        assert result is not None
+        assert result["transitions"] == [
+            {"from_state": "New", "to_state": "Done"},
+            {"from_state": "Done", "to_state": "New"},
+        ]
+
+    def test_a_single_value_falls_back_to_typed_transitions(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("Control field name", "status"),
+                ("Column number", "7"),
+                ("Allowed values", "Open"),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(ControlFields)
+
+        assert result is not None
+        assert script.matching("may change to") == []
+        assert script.matching("add a state transition")
