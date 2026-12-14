@@ -12,6 +12,10 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Changed
 
+- Configuration wizard: when editing or removing existing state transitions, each one is
+  listed with its states, e.g. `State Transition 1 (NEW → Done)`, so a faulty transition can
+  be picked out without scrolling back. Other unnamed list items show their values the same
+  way.
 - Excel client: when a file has defect rows but not one ID matches `id_prefix` and
   `defect_id_digit_numbers`, the read now fails with a general `NO_DEFECT_FOUND` error
   naming the expected format. Before, each row was only skipped with an `IMPORT_ERROR`, so a

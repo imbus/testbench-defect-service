@@ -441,8 +441,45 @@ def select_items_for_action(
     return selected
 
 
+def describe_list_item(
+    item: dict[str, Any], item_label: str, position: int, item_summary: str | None = None
+) -> str:
+    """Name a list item so it can be told apart from its siblings.
+
+    An item with a `name` is shown by it. Otherwise it is numbered, followed by what it holds:
+    *item_summary* filled with the item's fields when the list defines one (for example
+    `"{from_state} → {to_state}"`), else its plain values. Without that, a long list of
+    `State Transition 1`, `State Transition 2`, ... gave no clue which one was faulty.
+
+    Args:
+        item: The item's fields
+        item_label: Display label for items
+        position: The item's 1-based position in the list
+        item_summary: Optional `str.format` template over the item's fields
+    """
+    if item.get("name"):
+        return str(item["name"])
+    label = f"{item_label} {position}"
+    summary = ""
+    if item_summary:
+        try:
+            summary = item_summary.format(**item)
+        except (KeyError, IndexError, ValueError):
+            summary = ""
+    if not summary:
+        summary = ", ".join(
+            str(value)
+            for value in item.values()
+            if value not in (None, "") and not isinstance(value, dict | list)
+        )
+    return f"{label} ({summary})" if summary else label
+
+
 def handle_existing_list_of_models(
-    existing: list[dict | BaseModel], item_class: type[BaseModel], item_label: str
+    existing: list[dict | BaseModel],
+    item_class: type[BaseModel],
+    item_label: str,
+    item_summary: str | None = None,
 ) -> list[dict] | None:
     """Handle existing list of models for editing/removal.
 
@@ -453,11 +490,14 @@ def handle_existing_list_of_models(
     result: list[dict] = []
 
     existing_dicts = [normalize_to_dict(item) for item in existing]
+    descriptions = [
+        describe_list_item(item, item_label, i, item_summary)
+        for i, item in enumerate(existing_dicts, 1)
+    ]
 
     click.echo(f"\n📋 Found {len(existing_dicts)} existing {item_label}(s)\n")
-    for i, existing_item in enumerate(existing_dicts, 1):
-        item_name = existing_item.get("name", f"{item_label} {i}")
-        click.echo(f"  {i}. {item_name}")
+    for i, description in enumerate(descriptions, 1):
+        click.echo(f"  {i}. {description}")
 
     click.echo()
     action = prompt_for_existing_items_action(item_label)
@@ -470,10 +510,7 @@ def handle_existing_list_of_models(
     if action == "keep_all":
         return existing_dicts.copy()
 
-    items_info = [
-        (i - 1, f"{i}. {existing_item.get('name', f'{item_label} {i}')}")
-        for i, existing_item in enumerate(existing_dicts, 1)
-    ]
+    items_info = [(i - 1, f"{i}. {description}") for i, description in enumerate(descriptions, 1)]
     selected_indices = select_items_for_action(items_info, action, item_label)
     if selected_indices is None:
         return None
@@ -485,8 +522,7 @@ def handle_existing_list_of_models(
         if action == "remove":
             continue
 
-        item_name = existing_item.get("name", f"{item_label} {i + 1}")
-        click.echo(f"\n--- Editing: {item_name} ---")
+        click.echo(f"\n--- Editing: {descriptions[i]} ---")
         edited_item = prompt_model_fields(
             item_class, existing_config=existing_item, section_label=None
         )
@@ -523,7 +559,9 @@ def prompt_list_of_models(
     result: list[dict] = []
 
     if existing:
-        existing_result = handle_existing_list_of_models(existing, item_class, item_label)
+        existing_result = handle_existing_list_of_models(
+            existing, item_class, item_label, schema_extra.get("item_summary")
+        )
         if existing_result is None:
             return None
         result = existing_result

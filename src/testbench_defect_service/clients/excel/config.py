@@ -475,6 +475,7 @@ class ControlFields(BaseModel):
         description="Allowed state transitions for this control field",
         json_schema_extra={
             "item_label": "State Transition",
+            "item_summary": "{from_state} → {to_state}",
             "add_prompt": "Would you like to add a state transition for this control field?",
             "add_another_prompt": "Add another state transition for this control field?",
         },

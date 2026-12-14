@@ -11,8 +11,10 @@ import pytest
 import questionary
 
 from testbench_defect_service.clients.excel.config import (
+    ControlFields,
     ExcelDefectClientConfig,
     ProjectConfig,
+    Transition,
     UserDefinedAttributeConfig,
 )
 from testbench_defect_service.models.config import PhaseCommands
@@ -256,3 +258,75 @@ class TestUserDefinedAttributePrompt:
         assert result["trueValue"] == "yes"
         assert result["falseValue"] == "no"
         assert len(script.matching("represents")) == 2
+
+
+class TestExistingTransitionsShowTheirStates:
+    """Picking the faulty transition out of a long list needs its states, not just a number."""
+
+    EXISTING = (
+        {"from_state": "NEW", "to_state": "Done"},
+        {"from_state": "New", "to_state": "Test"},
+    )
+
+    def test_edit_choices_and_header_show_from_and_to_state(self, monkeypatch, capsys):
+        script = WizardScript(
+            [
+                ("What would you like to do", "edit"),
+                ("Select State Transition(s) to edit", [0]),
+                ("From State", "New"),
+                ("To State", "Done"),
+            ]
+        ).install(monkeypatch)
+        offered: list[str] = []
+        record_checkbox = wizard.questionary.checkbox
+
+        def _checkbox(message: str, *args: Any, **kwargs: Any):
+            offered.extend(str(choice.title) for choice in kwargs["choices"])
+            return record_checkbox(message, *args, **kwargs)
+
+        monkeypatch.setattr(wizard.questionary, "checkbox", _checkbox)
+
+        result = wizard.prompt_list_of_models(
+            Transition,
+            "State Transition",
+            [dict(item) for item in self.EXISTING],
+            {"item_summary": "{from_state} → {to_state}"},
+        )
+
+        assert offered == [
+            "1. State Transition 1 (NEW → Done)",
+            "2. State Transition 2 (New → Test)",
+        ]
+        output = capsys.readouterr().out
+        assert "  1. State Transition 1 (NEW → Done)" in output
+        assert "--- Editing: State Transition 1 (NEW → Done) ---" in output
+        assert result == [
+            {"from_state": "New", "to_state": "Done"},
+            {"from_state": "New", "to_state": "Test"},
+        ]
+        assert script.matching("From State")
+
+    def test_control_field_declares_the_transition_summary(self):
+        extra = ControlFields.model_fields["transitions"].json_schema_extra
+        assert isinstance(extra, dict)
+        assert extra["item_summary"] == "{from_state} → {to_state}"
+
+
+class TestDescribeListItem:
+    def test_named_item_is_shown_by_name(self):
+        assert wizard.describe_list_item({"name": "status", "column_number": 4}, "X", 1) == (
+            "status"
+        )
+
+    def test_unnamed_item_without_template_lists_its_scalar_values(self):
+        item = {"from_state": "New", "to_state": "Done", "extra": ["a"], "empty": None}
+        assert wizard.describe_list_item(item, "State Transition", 3) == (
+            "State Transition 3 (New, Done)"
+        )
+
+    def test_template_with_unknown_field_falls_back_to_values(self):
+        item = {"from_state": "New", "to_state": "Done"}
+        assert wizard.describe_list_item(item, "T", 1, "{missing}") == "T 1 (New, Done)"
+
+    def test_item_without_values_keeps_plain_label(self):
+        assert wizard.describe_list_item({}, "T", 2) == "T 2"
