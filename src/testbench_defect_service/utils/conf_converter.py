@@ -600,7 +600,7 @@ def _ask_readonly() -> bool:
             questionary.Choice("Read and write, as the legacy connector did", False),
             questionary.Choice("Read-only: TestBench never changes the files", True),
         ],
-    ).ask()
+    ).unsafe_ask()
     if answer is None:
         raise ConfConversionError("Conversion cancelled")
     return bool(answer)
@@ -623,7 +623,7 @@ def _ask_xls_mode() -> XlsMode:
             ),
             questionary.Choice("Convert them to .xlsx now and sync both ways", "convert"),
         ],
-    ).ask()
+    ).unsafe_ask()
     if answer is None:
         raise ConfConversionError("Conversion cancelled")
     return answer

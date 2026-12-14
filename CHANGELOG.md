@@ -12,10 +12,19 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
 
 ### Changed
 
+- Configuration wizard, Excel client: choosing file type `.xls` after answering that
+  TestBench may write to the file is reported right at the file type question, with the
+  offer to set `readonly = true`. Declining asks for the file type again. Before, the
+  combination was only rejected after the last question, and the whole client section was
+  asked again.
 - Configuration wizard: when editing or removing existing state transitions, each one is
   listed with its states, e.g. `State Transition 1 (NEW → Done)`, so a faulty transition can
   be picked out without scrolling back. Other unnamed list items show their values the same
   way.
+- Configuration wizard (`init`, `configure`, `set-credentials`, `set-client-credential`,
+  `migrate`): Ctrl+C now ends the wizard at whichever prompt it is pressed, with
+  "Configuration cancelled." and exit code 130. Before, an optional field took Ctrl+C as
+  an empty answer, printed "Cancelled by user" and went on to the next field.
 - Excel client: when a file has defect rows but not one ID matches `id_prefix` and
   `defect_id_digit_numbers`, the read now fails with a general `NO_DEFECT_FOUND` error
   naming the expected format. Before, each row was only skipped with an `IMPORT_ERROR`, so a

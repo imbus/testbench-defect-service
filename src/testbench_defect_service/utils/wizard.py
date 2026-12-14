@@ -58,7 +58,7 @@ def ask(question: Any) -> Any:
         application.key_bindings = merge_key_bindings(
             [application.key_bindings or KeyBindings(), back_bindings]
         )
-    return question.ask()
+    return question.unsafe_ask()
 
 
 # Constants for json_schema_extra keys
@@ -76,6 +76,14 @@ SCHEMA_KEYS = {
     # list of from/to models picked per state from a sibling field (see prompt_state_transitions)
     "STATE_MATRIX": "wizard_state_matrix",
 }
+
+
+#: Name of an optional classmethod on a config class that checks a field's answer against the
+#: answers given before it: ``(field_name, answers) -> (message, fix) | None``. Model
+#: validators only report a combination once the whole model is filled in; this hook lets
+#: the wizard catch it right after the field is asked. *fix* maps earlier fields to values
+#: that resolve the problem, which the wizard offers to apply, or is empty.
+WIZARD_FIELD_CHECK = "wizard_field_problem"
 
 
 class FieldPromptOptions(TypedDict, total=False):
@@ -446,7 +454,7 @@ def prompt_for_existing_items_action(item_label: str, allow_back: bool = False) 
             Choice("🗑️  Remove all and start fresh", "remove_all"),
         ],
     )
-    return ask(question) if allow_back else question.ask()
+    return ask(question) if allow_back else question.unsafe_ask()
 
 
 def select_items_for_action(
@@ -476,7 +484,7 @@ def select_items_for_action(
     selected: list[Any] | None = questionary.checkbox(
         f"Select {item_label}(s) to {verb}:",
         choices=choices,
-    ).ask()
+    ).unsafe_ask()
 
     if selected is None:
         return None
@@ -619,7 +627,7 @@ def prompt_list_of_models(
         question = questionary.confirm(prompt_text, default=False)
         # Only the list's first question leads back to the field before the list.
         first_question = not existing and not result
-        should_add = ask(question) if first_question else question.ask()
+        should_add = ask(question) if first_question else question.unsafe_ask()
         if should_add is None or should_add is BACK:
             return should_add
         if not should_add:
@@ -694,7 +702,7 @@ def prompt_for_new_unique_key(key_label: str, existing: dict[str, Any]) -> str |
     key = None
 
     while key is None:
-        key_input = questionary.text(f"{key_label}:").ask()
+        key_input = questionary.text(f"{key_label}:").unsafe_ask()
         if key_input is None:
             return None
 
@@ -747,7 +755,7 @@ def prompt_dict_of_models(
 
     while True:
         click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).ask()
+        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
         if should_add is None:
             return None
         if not should_add:
@@ -781,7 +789,7 @@ def prompt_plain_dict_value(
     """
     default = format_default_value(existing_value) if existing_value is not None else ""
     while True:
-        raw = questionary.text(f"Value for '{key}' ({value_hint}):", default=default).ask()
+        raw = questionary.text(f"Value for '{key}' ({value_hint}):", default=default).unsafe_ask()
         if raw is None:
             return None
         if not raw and existing_value is not None:
@@ -890,7 +898,7 @@ def prompt_key_value_dict(
 
     while True:
         click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).ask()
+        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
         if should_add is None:
             return None
         if not should_add:
@@ -1153,7 +1161,7 @@ def handle_nested_model(
         click.echo()
         configure_it = questionary.confirm(
             f"Configure '{description}'? (optional — press N to skip)", default=False
-        ).ask()
+        ).unsafe_ask()
         if configure_it is None:
             return None
         if not configure_it:
@@ -1326,9 +1334,8 @@ def prompt_single_field(  # noqa: C901, PLR0912, PLR0913
             )
             if not is_valid:
                 click.echo(f"❌ {error_message}" if error_message else "❌ Invalid value")
-                continue
-
-            return answer
+            elif resolve_field_problem(config_class, field_name, answer, config_dict):
+                return answer
 
         except (ValueError, TypeError) as e:
             if is_sensitive_field(field_name, field_info):
@@ -1338,6 +1345,43 @@ def prompt_single_field(  # noqa: C901, PLR0912, PLR0913
             else:
                 click.echo(f"❌ Error processing field '{field_name}': {e}")
             return None
+
+
+def _format_fix_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return repr(value) if isinstance(value, str) else str(value)
+
+
+def resolve_field_problem(
+    config_class: type[BaseModel],
+    field_name: str,
+    answer: Any,
+    config_dict: dict[str, Any],
+) -> bool:
+    """Check *answer* against the earlier answers with the class's `WIZARD_FIELD_CHECK` hook.
+
+    Returns True when the answer can be kept: there is no problem, or the user accepted the
+    offered fix, which is then applied to *config_dict*. False means ask the field again.
+    """
+    check = getattr(config_class, WIZARD_FIELD_CHECK, None)
+    if check is None:
+        return True
+    problem = check(field_name, {**config_dict, field_name: answer})
+    if problem is None:
+        return True
+    message, fix = problem
+    click.echo(f"❌ {message}")
+    if fix:
+        assignments = ", ".join(
+            f"{name} = {_format_fix_value(value)}" for name, value in fix.items()
+        )
+        if questionary.confirm(f"Set {assignments} instead?", default=True).unsafe_ask():
+            config_dict.update(fix)
+            click.echo(f"✓ Set {assignments}")
+            return True
+    click.echo(f"Choose another value for {field_name}.")
+    return False
 
 
 def validate_field_value(
@@ -1440,79 +1484,73 @@ def prompt_model_fields(  # noqa: C901, PLR0912, PLR0913, PLR0915
     fields = list(config_class.model_fields.items())
 
     while True:
-        try:
-            #: Indices of the fields that were asked, so BACK knows where to return to.
-            asked: list[int] = []
-            index = 0
-            while index < len(fields):
-                field_name, field_info = fields[index]
-                if should_skip_field(
-                    field_name,
-                    field_info,
-                    config_dict,
-                    existing,
-                    allowed_fields,
-                    skip_fields,
-                    field_overrides,
-                ):
-                    carried = get_carried_over_value(
-                        field_name, field_info, existing, allowed_fields, skip_fields
-                    )
-                    if carried is not _MISSING:
-                        config_dict[field_name] = carried
-                    index += 1
-                    continue
-
-                field_value = get_field_value(field_name, field_info, existing)
-                env_var, env_value = get_env_value(field_info)
-                if env_value is not None:
-                    click.echo(f"✓ Using {env_var} from environment for {field_name}")
-                    index += 1
-                    continue
-
-                answer = _prompt_one_field(
-                    field_name, field_info, field_value, field_overrides, config_class, config_dict
+        #: Indices of the fields that were asked, so BACK knows where to return to.
+        asked: list[int] = []
+        index = 0
+        while index < len(fields):
+            field_name, field_info = fields[index]
+            if should_skip_field(
+                field_name,
+                field_info,
+                config_dict,
+                existing,
+                allowed_fields,
+                skip_fields,
+                field_overrides,
+            ):
+                carried = get_carried_over_value(
+                    field_name, field_info, existing, allowed_fields, skip_fields
                 )
-                if answer is None:
-                    return None
-                if answer is BACK:
-                    if not asked:
-                        click.echo("\n↩️  This is the first question of this section.")
-                        continue
-                    index = asked.pop()
-                    # Answers from here on become defaults, so going forward again keeps them.
-                    later = [name for name, _ in fields[index:]]
-                    existing = {
-                        **existing,
-                        **{name: config_dict[name] for name in later if name in config_dict},
-                    }
-                    for name in later:
-                        config_dict.pop(name, None)
-                    click.echo("\n↩️  Back to the previous question.")
-                    continue
-
-                asked.append(index)
-                if answer is not _MISSING:
-                    config_dict[field_name] = answer
+                if carried is not _MISSING:
+                    config_dict[field_name] = carried
                 index += 1
+                continue
 
-            try:
-                config_class.model_validate(
-                    with_file_sourced_placeholders(config_class, config_dict)
-                )
-                return config_dict
-            except ValidationError as e:
-                click.echo("\n❌ Configuration validation failed:")
-                for error in e.errors():
-                    error_loc = error.get("loc", ())
-                    error_msg = error.get("msg", "Invalid value")
-                    if error_loc:
-                        click.echo(f"  • {error_loc[0]}: {error_msg}")
-                    else:
-                        click.echo(f"  • {error_msg}")
-                click.echo("\n🔄 Re-running configuration wizard...\n")
-                existing = {**existing, **config_dict}
-                config_dict = {}
+            field_value = get_field_value(field_name, field_info, existing)
+            env_var, env_value = get_env_value(field_info)
+            if env_value is not None:
+                click.echo(f"✓ Using {env_var} from environment for {field_name}")
+                index += 1
+                continue
 
-        except KeyboardInterrupt:
-            return None
+            answer = _prompt_one_field(
+                field_name, field_info, field_value, field_overrides, config_class, config_dict
+            )
+            if answer is None:
+                return None
+            if answer is BACK:
+                if not asked:
+                    click.echo("\n↩️  This is the first question of this section.")
+                    continue
+                index = asked.pop()
+                # Answers from here on become defaults, so going forward again keeps them.
+                later = [name for name, _ in fields[index:]]
+                existing = {
+                    **existing,
+                    **{name: config_dict[name] for name in later if name in config_dict},
+                }
+                for name in later:
+                    config_dict.pop(name, None)
+                click.echo("\n↩️  Back to the previous question.")
+                continue
+
+            asked.append(index)
+            if answer is not _MISSING:
+                config_dict[field_name] = answer
+            index += 1
+
+        try:
+            config_class.model_validate(with_file_sourced_placeholders(config_class, config_dict))
+            return config_dict
+        except ValidationError as e:
+            click.echo("\n❌ Configuration validation failed:")
+            for error in e.errors():
+                error_loc = error.get("loc", ())
+                error_msg = error.get("msg", "Invalid value")
+                if error_loc:
+                    click.echo(f"  • {error_loc[0]}: {error_msg}")
+                else:
+                    click.echo(f"  • {error_msg}")
+            click.echo("\n🔄 Re-running configuration wizard...\n")
+            existing = {**existing, **config_dict}
+            config_dict = {}

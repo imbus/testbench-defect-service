@@ -91,7 +91,7 @@ def backup_config_file(config_path: Path) -> bool:
     click.echo(f"⚠️  Found existing configuration: {config_path.name}")
     overwrite = questionary.confirm(
         "Do you want to reconfigure? (existing files will be backed up)", default=False
-    ).ask()
+    ).unsafe_ask()
 
     if not overwrite:
         click.echo("Configuration cancelled. Existing files preserved.")
@@ -108,7 +108,9 @@ def setup_authentication(
     prompt_for_password: bool = True,
 ) -> tuple[str | None, str | None]:
     """Configure service credentials (username/password)."""
-    username = questionary.text("Enter username:", default=existing_username or "admin").ask()
+    username = questionary.text(
+        "Enter username:", default=existing_username or "admin"
+    ).unsafe_ask()
 
     if username is None:
         return None, None
@@ -117,11 +119,11 @@ def setup_authentication(
         return username, None
 
     while True:
-        password = questionary.password("Enter password:").ask()
+        password = questionary.password("Enter password:").unsafe_ask()
         if password is None:
             return None, None
 
-        password_confirm = questionary.password("Confirm password:").ask()
+        password_confirm = questionary.password("Confirm password:").unsafe_ask()
         if password_confirm is None:
             return None, None
 
@@ -136,7 +138,7 @@ def get_client_class(client_type: str) -> str | None:
         client_class: str | None = questionary.text(
             "Enter the full class path to your custom client class:",
             default="custom_client.py",
-        ).ask()
+        ).unsafe_ask()
         if client_class is None:
             return None
         try:
@@ -198,7 +200,7 @@ def choose_credential_storage() -> str | None:
             ),
             questionary.Choice("📄 Plain text", STORAGE_PLAIN),
         ],
-    ).ask()
+    ).unsafe_ask()
     return storage
 
 
@@ -288,10 +290,10 @@ def store_credentials_in_env(
 def _prompt_new_credential_value(env_var: str) -> str | None:
     """Ask twice for the new value of ``env_var``; ``None`` if cancelled or left empty."""
     while True:
-        value = questionary.password(f"Enter the new value for {env_var}:").ask()
+        value = questionary.password(f"Enter the new value for {env_var}:").unsafe_ask()
         if not value:
             return None
-        confirmation = questionary.password("Confirm the new value:").ask()
+        confirmation = questionary.password("Confirm the new value:").unsafe_ask()
         if confirmation is None:
             return None
         if value == confirmation:
@@ -334,7 +336,9 @@ def set_client_credential(
         raise click.ClickException("DPAPI encryption is only available on Windows.")
 
     if env_var is None:
-        env_var = questionary.select("Which credential do you want to set?", choices=env_vars).ask()
+        env_var = questionary.select(
+            "Which credential do you want to set?", choices=env_vars
+        ).unsafe_ask()
     elif env_var.upper() not in env_vars:
         raise click.ClickException(
             f"Unknown credential '{env_var.upper()}'. Choose one of: {', '.join(env_vars)}."
@@ -478,14 +482,14 @@ def ask_for_separate_config(client_type: str, existing_path: Path | None = None)
         click.echo(f"\nCurrent config location: {existing_path}")
         change_location = questionary.confirm(
             "Do you want to change the configuration location?", default=False
-        ).ask()
+        ).unsafe_ask()
 
         if not change_location:
             return str(existing_path)
 
     use_separate = questionary.confirm(
         "Do you want to use a separate configuration file?", default=False
-    ).ask()
+    ).unsafe_ask()
 
     if not use_separate:
         return None
@@ -497,7 +501,7 @@ def ask_for_separate_config(client_type: str, existing_path: Path | None = None)
 
     config_file_path = questionary.text(
         "Enter path for separate config file:", default=default_path
-    ).ask()
+    ).unsafe_ask()
 
     if not config_file_path:
         return None
@@ -597,7 +601,7 @@ def configure_client_only(config_path: Path):
 
     change_client_type = questionary.confirm(
         "Do you want to change the client type?", default=False
-    ).ask()
+    ).unsafe_ask()
     if change_client_type is None:
         click.echo("\nConfiguration cancelled.")
         return
@@ -612,7 +616,7 @@ def configure_client_only(config_path: Path):
                 questionary.Choice("🔗 Jira", "jira"),
                 questionary.Choice("⚙️  Custom Client", "custom"),
             ],
-        ).ask()
+        ).unsafe_ask()
         if client_type is None:
             click.echo("\nConfiguration cancelled.")
             return
@@ -786,7 +790,7 @@ def show_main_menu(config_path: Path) -> str | None:
 
     choices.append(questionary.Choice("❌ Quit", "quit"))
 
-    mode: str | None = questionary.select("Choose an option:", choices=choices).ask()
+    mode: str | None = questionary.select("Choose an option:", choices=choices).unsafe_ask()
 
     return mode
 
@@ -839,7 +843,7 @@ def run_full_wizard(config_path: Path):  # noqa: C901, PLR0912, PLR0915
             questionary.Choice("🔗 Jira (connect to Atlassian Jira)", "jira"),
             questionary.Choice("⚙️  Custom Client (your own implementation)", "custom"),
         ],
-    ).ask()
+    ).unsafe_ask()
 
     click.echo(f"\n📝 Step 4: Configure {client_type.capitalize()} Client\n")
 
@@ -882,7 +886,7 @@ def run_full_wizard(config_path: Path):  # noqa: C901, PLR0912, PLR0915
         click.echo(f"  • {client_config_path:20s} (client configuration)")
     click.echo()
 
-    confirm = questionary.confirm("Create configuration files?", default=True).ask()
+    confirm = questionary.confirm("Create configuration files?", default=True).unsafe_ask()
 
     if not confirm:
         click.echo("\nConfiguration cancelled.")
@@ -933,10 +937,12 @@ def run_jira_oauth_wizard(client_config: dict | None = None) -> str | None:
     choice = questionary.select(
         "How would you like to provide OAuth2 authorization?",
         choices=[_OAUTH_CHOICE_REFRESH_TOKEN, _OAUTH_CHOICE_AUTH_CODE],
-    ).ask()
+    ).unsafe_ask()
 
     if choice == _OAUTH_CHOICE_REFRESH_TOKEN:
-        refresh_token = questionary.password("Please enter your OAuth2 refresh token: ").ask()
+        refresh_token = questionary.password(
+            "Please enter your OAuth2 refresh token: "
+        ).unsafe_ask()
         return refresh_token if isinstance(refresh_token, str) and refresh_token else None
 
     if choice == _OAUTH_CHOICE_AUTH_CODE:
@@ -946,7 +952,7 @@ def run_jira_oauth_wizard(client_config: dict | None = None) -> str | None:
                 return refresh_token
             retry = questionary.confirm(
                 "Retry the authorization code exchange?", default=False
-            ).ask()
+            ).unsafe_ask()
             if not retry:
                 return None
 
@@ -971,11 +977,11 @@ def _run_jira_dc_code_exchange(client_config: dict) -> str | None:
         )
         return None
 
-    code = questionary.text("Enter the authorization code: ").ask()
-    code_verifier = questionary.text("Enter the PKCE code_verifier: ").ask()
+    code = questionary.text("Enter the authorization code: ").unsafe_ask()
+    code_verifier = questionary.text("Enter the PKCE code_verifier: ").unsafe_ask()
     redirect_uri = questionary.text(
         "Enter the redirect URI used in the authorization request: "
-    ).ask()
+    ).unsafe_ask()
     if not all(isinstance(v, str) and v for v in (code, code_verifier, redirect_uri)):
         return None
 

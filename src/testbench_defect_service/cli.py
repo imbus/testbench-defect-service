@@ -1,7 +1,9 @@
 import sys
-from functools import partial
+from collections.abc import Callable
+from functools import partial, wraps
 from pathlib import Path
 from ssl import SSLContext
+from typing import ParamSpec, TypeVar
 
 import click
 from dotenv import find_dotenv, load_dotenv
@@ -31,6 +33,28 @@ from testbench_defect_service.utils.config_wizard import (
     view_current_config,
 )
 from testbench_defect_service.utils.wizard import BACK_KEY_HINT
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def cancellable(command: Callable[P, R]) -> Callable[P, R]:
+    """End an interactive command on Ctrl+C, whichever prompt it is at.
+
+    The wizard prompts let Ctrl+C through instead of treating it as an empty answer, so it
+    lands here. Before, each optional field printed "Cancelled by user" and the wizard went
+    on to the next one, with no way out short of answering every remaining prompt.
+    """
+
+    @wraps(command)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return command(*args, **kwargs)
+        except KeyboardInterrupt:
+            click.echo("\n\nConfiguration cancelled.")
+            sys.exit(130)
+
+    return wrapper
 
 
 def print_service_banner():
@@ -68,6 +92,7 @@ def cli(ctx):
     default="config.toml",
     help="Path to the configuration file.",
 )
+@cancellable
 def init(config_path: Path):
     """Initialize service configuration interactively."""
     print_wizard_banner()
@@ -87,6 +112,7 @@ def init(config_path: Path):
 @click.option("--credentials-only", is_flag=True, help="Configure service credentials only")
 @click.option("--client-only", is_flag=True, help="Configure client settings only")
 @click.option("--view", is_flag=True, help="View current configuration")
+@cancellable
 def configure(  # noqa: PLR0911, PLR0913, C901
     *,
     config_path: Path,
@@ -289,6 +315,7 @@ def start(  # noqa: PLR0913
 )
 @click.option("--username", type=str, help="Username (prompts if not provided)")
 @click.option("--password", type=str, help="Password (prompts if not provided)")
+@cancellable
 def set_credentials(config_path, username, password):
     """Set credentials for the TestBench Defect Service."""
     configure_credentials_only(config_path, username=username, password=password)
@@ -332,6 +359,7 @@ def set_credentials(config_path, username, password):
     "to .xlsx to sync both ways. Asked for when not given.",
 )
 @click.pass_context
+@cancellable
 def migrate(  # noqa: PLR0913
     ctx: click.Context,
     legacy_path: Path | None,
@@ -572,6 +600,7 @@ def _report_conversion(results, root: Path):
     help="How to store the value in .env: plain text, or encrypted with Windows DPAPI for "
     "the current user or for this machine  [default: asks on Windows, plain elsewhere]",
 )
+@cancellable
 def set_client_credential_command(variable: str | None, config_path: Path, storage: str | None):
     """Set or replace a client credential (e.g. JIRA_PASSWORD) in .env.
 

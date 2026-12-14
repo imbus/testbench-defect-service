@@ -75,10 +75,10 @@ def _questionary_mock(
 ) -> MagicMock:
     """Build a questionary stub answering select/text/password prompts in order."""
     questionary = MagicMock()
-    questionary.select.return_value.ask.return_value = select
-    questionary.text.return_value.ask.side_effect = texts or []
-    questionary.password.return_value.ask.side_effect = passwords or []
-    questionary.path.return_value.ask.side_effect = texts or []
+    questionary.select.return_value.unsafe_ask.return_value = select
+    questionary.text.return_value.unsafe_ask.side_effect = texts or []
+    questionary.password.return_value.unsafe_ask.side_effect = passwords or []
+    questionary.path.return_value.unsafe_ask.side_effect = texts or []
     return questionary
 
 
@@ -946,7 +946,7 @@ class TestLegacyExcelConnectorParity:
 def _answer_select(answer: Any):
     """Let `migrate` find a terminal and answer its one questionary.select with *answer*."""
     select = MagicMock()
-    select.return_value.ask.return_value = answer
+    select.return_value.unsafe_ask.return_value = answer
     return (
         patch(f"{_CONVERTER}._can_prompt", return_value=True),
         patch(f"{_CONVERTER}.questionary.select", select),

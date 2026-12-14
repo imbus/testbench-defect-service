@@ -2,6 +2,7 @@ from typing import Any, Literal, cast, get_args
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import BaseModel
 
 from testbench_defect_service.clients.jira.config import JiraDefectClientConfig
 from testbench_defect_service.utils.wizard import (
@@ -32,7 +33,7 @@ _AUTH_WIZARD_CHOICES = [
 
 def _select_mock() -> MagicMock:
     questionary = MagicMock()
-    questionary.select.return_value.ask.return_value = "basic"
+    questionary.select.return_value.unsafe_ask.return_value = "basic"
     return questionary
 
 
@@ -161,7 +162,7 @@ def test_prompt_model_fields_completes_when_credential_comes_from_file_variable(
     monkeypatch.setenv("JIRA_PASSWORD_FILE", str(tmp_path / "missing"))
     questionary = _select_mock()
     # A second wizard round (validation failure) would exhaust the answers and raise.
-    questionary.text.return_value.ask.side_effect = ["https://jira.example.com", "jira-user"]
+    questionary.text.return_value.unsafe_ask.side_effect = ["https://jira.example.com", "jira-user"]
     with patch(f"{_WIZARD}.questionary", questionary):
         result = prompt_model_fields(
             JiraDefectClientConfig,
@@ -181,7 +182,7 @@ def test_prompt_model_fields_completes_when_credential_comes_from_file_variable(
 
 def _password_mock(answer):
     password = MagicMock()
-    password.return_value.ask.return_value = answer
+    password.return_value.unsafe_ask.return_value = answer
     return password
 
 
@@ -217,3 +218,18 @@ def test_prompt_password_field_without_default_prompts_plainly():
 def test_prompt_password_field_returns_none_when_cancelled():
     with patch(_PASSWORD, _password_mock(None)):
         assert prompt_password_field("Password", "old-secret") is None
+
+
+class _TwoOptionalFields(BaseModel):
+    first: str | None = None
+    second: str | None = None
+
+
+def test_ctrl_c_on_an_optional_field_ends_the_wizard_instead_of_skipping_the_field():
+    """Ctrl+C used to read as an empty answer, so the wizard moved on to the next field."""
+    questionary = MagicMock()
+    questionary.text.return_value.unsafe_ask.side_effect = KeyboardInterrupt
+    with patch(f"{_WIZARD}.questionary", questionary), pytest.raises(KeyboardInterrupt):
+        prompt_model_fields(_TwoOptionalFields)
+
+    assert questionary.text.call_count == 1

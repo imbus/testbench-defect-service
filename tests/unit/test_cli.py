@@ -57,7 +57,7 @@ def cancelled_auth():
 def answer_confirm(value: bool):
     """Patch the wizard's confirmation prompt to answer *value*."""
     return patch.object(
-        config_wizard.questionary, "confirm", return_value=SimpleNamespace(ask=lambda: value)
+        config_wizard.questionary, "confirm", return_value=SimpleNamespace(unsafe_ask=lambda: value)
     )
 
 
@@ -664,3 +664,15 @@ def test_start_configures_logging_before_building_app_config(tmp_path):
 
     assert calls == ["logging", "app_config"]
     setup_logging.assert_called_once_with(logging_config, debug=True)
+
+
+@pytest.mark.unit
+def test_ctrl_c_anywhere_in_the_wizard_ends_configure(tmp_path):
+    """One Ctrl+C ends the whole wizard, not just the prompt it lands on."""
+    with patch.object(cli_module, "configure_client_only", side_effect=KeyboardInterrupt):
+        result = CliRunner().invoke(
+            cli_module.configure, ["--path", str(tmp_path / "config.toml"), "--client-only"]
+        )
+
+    assert result.exit_code == 130
+    assert "Configuration cancelled." in result.output
