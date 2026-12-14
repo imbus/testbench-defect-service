@@ -901,6 +901,19 @@ def _states_of(value: Any) -> list[str]:
     return states
 
 
+def _echo_configured_transitions(
+    states: list[str], pairs: list[tuple[str, str]], owner_label: str
+) -> None:
+    """List *pairs* grouped by the state they leave, so an edit starts from what is set."""
+    if not pairs:
+        return
+    click.echo(f"\n📋 Configured '{owner_label}' transitions (they start selected):")
+    for from_state in states:
+        targets = [to_state for leaves, to_state in pairs if leaves == from_state]
+        if targets:
+            click.echo(f"  {from_state} → {', '.join(targets)}")
+
+
 def prompt_state_transitions(
     states: list[str],
     existing: list[dict | BaseModel] | None,
@@ -912,9 +925,9 @@ def prompt_state_transitions(
 
     Typing each transition as a from/to pair meant spelling every state again and gave no
     overview. Here each state of *states* gets a checkbox of the other states; existing
-    transitions start ticked. Staying in the same state is always allowed, so it is not
-    offered. A transition whose states are no longer in *states* is dropped: the config
-    would refuse it.
+    transitions are listed first and start ticked. Staying in the same state is always
+    allowed, so it is not offered. A transition whose states are no longer in *states* is
+    dropped: the config would refuse it.
 
     Args:
         states: The values the field can take, in the order they were configured
@@ -942,6 +955,8 @@ def prompt_state_transitions(
             f"\n⚠️  Dropping transitions with states that are not values of '{owner_label}': "
             + ", ".join(dropped)
         )
+
+    _echo_configured_transitions(states, existing_pairs, owner_label)
 
     click.echo()
     restrict = questionary.confirm(

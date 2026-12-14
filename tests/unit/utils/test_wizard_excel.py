@@ -389,7 +389,10 @@ class TestTransitionsArePickedPerState:
 
         assert ("Done", True) in offered["'New' may change to:"]
         assert ("In Progress", False) in offered["'New' may change to:"]
-        assert "Old → Done" in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert "Old → Done" in output
+        assert "Configured 'status' transitions" in output
+        assert "  New → Done\n" in output
         # Configured transitions make "restrict" the answer Enter keeps.
         assert script.kinds_for("Restrict which state changes") == ["confirm"]
 
@@ -410,8 +413,8 @@ class TestTransitionsArePickedPerState:
 
         assert wizard.prompt_state_transitions(list(self.STATES), None, "status") is None
 
-    def test_existing_control_field_is_edited_per_state(self, monkeypatch):
-        WizardScript(
+    def test_existing_control_field_is_edited_per_state(self, monkeypatch, capsys):
+        script = WizardScript(
             [
                 ("'New' may change to", ["Done"]),
                 ("'In Progress' may change to", []),
@@ -422,10 +425,22 @@ class TestTransitionsArePickedPerState:
             "name": "status",
             "column_number": 7,
             "values": list(self.STATES),
-            "transitions": [{"from_state": "New", "to_state": "In Progress"}],
+            "transitions": [
+                {"from_state": "New", "to_state": "In Progress"},
+                {"from_state": "New", "to_state": "Done"},
+            ],
         }
+        offered = self._record_checkboxes(monkeypatch)
 
         result = wizard.prompt_model_fields(ControlFields, existing_config=existing)
+
+        # The configured transitions are listed before anything is asked, and start ticked.
+        output = capsys.readouterr().out
+        assert "  New → In Progress, Done\n" in output
+        assert output.index("New → In Progress, Done") < output.index("For each 'status' value")
+        assert offered["'New' may change to:"] == [("In Progress", True), ("Done", True)]
+        assert offered["'Done' may change to:"] == [("New", False), ("In Progress", False)]
+        assert script.kinds_for("Restrict which state changes") == ["confirm"]
 
         assert result is not None
         assert result["transitions"] == [
