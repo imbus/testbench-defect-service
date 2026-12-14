@@ -2206,6 +2206,27 @@ class TestUserDefinedFieldsTestBenchSends:
 
         assert result.value is None
 
+    def test_one_error_names_every_empty_required_attribute_and_why(
+        self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
+    ):
+        udf_config.udfs.append(
+            UserDefinedAttributeConfig(name="owner", column=11, type=ValueType.STRING)
+        )
+        defect.userDefinedFields = [
+            UserDefinedFieldProperties(name="note", value=""),
+            UserDefinedFieldProperties(name="owner", value=None, mustField=True),
+        ]
+
+        result = ExcelDefectClient(udf_config).create_defect("demo", defect, sync_context)
+
+        assert result.value is None
+        errors = (result.protocol.errors or {})["D-0002"]
+        assert len(errors) == 1
+        message = errors[0].message or ""
+        assert "was not written" in message
+        assert "'note' (required in the Excel client configuration)" in message
+        assert "'owner' (a must field in TestBench)" in message
+
     def test_a_required_attribute_emptied_on_update_stops_the_update(
         self, udf_config: ExcelDefectClientConfig, sync_context: SyncContext, defect: Defect
     ):
@@ -2266,8 +2287,16 @@ class TestDeleteFromAWorkbook:
         for row in worksheet.iter_rows(min_row=2):
             row[6 - 1].value = "Example"
         worksheet["G1"], worksheet["H1"], worksheet["I1"] = "status", "prio", "cls"
-        for row in range(2, 5):
-            worksheet[f"G{row}"], worksheet[f"H{row}"], worksheet[f"I{row}"] = "Open", "High", "Bug"
+        for row_number in range(2, 5):
+            (
+                worksheet[f"G{row_number}"],
+                worksheet[f"H{row_number}"],
+                worksheet[f"I{row_number}"],
+            ) = (
+                "Open",
+                "High",
+                "Bug",
+            )
         workbook.save(project_path / "defects.xlsx")
         syncable_config.file_type = ".xlsx"
         return syncable_config

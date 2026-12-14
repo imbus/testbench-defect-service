@@ -103,9 +103,11 @@ def check_user_defined_fields(
     - A required text attribute - `required` in the configuration, or marked as a must
       field by TestBench - must end up with a value. One sent without a value keeps the cell
       on update (*current_row*), so that cell counts; on create there is none. The legacy
-      connector refused such a defect, and so does this.
+      connector refused such a defect, and so does this. One error names every such
+      attribute and why it is required, so a single sync shows all that is missing.
     """
     known = {udf.name: udf for udf in config.udfs}
+    missing: list[str] = []
     for field in defect.userDefinedFields or []:
         udf = known.get(field.name)
         if udf is None:
@@ -124,16 +126,26 @@ def check_user_defined_fields(
         if value is None and current_row is not None:
             value = row_value(current_row, udf.name)
         if value is None or not value.strip():
-            protocol.add_error(
-                key=defect_id,
-                message=(
-                    f"Attribute '{field.name}' of defect '{defect_id}' is required but has no "
-                    "value."
-                ),
-                protocol_code=ProtocolCode.INVALID_ATTRIBUTES,
+            reason = (
+                "required in the Excel client configuration"
+                if udf.required
+                else "a must field in TestBench"
             )
-            return False
-    return True
+            missing.append(f"'{field.name}' ({reason})")
+    if not missing:
+        return True
+    attributes = "Required attribute" if len(missing) == 1 else "Required attributes"
+    verb = "has" if len(missing) == 1 else "have"
+    protocol.add_error(
+        key=defect_id,
+        message=(
+            f"Defect '{defect_id}' was not written to the Excel file. {attributes} "
+            f"{', '.join(missing)} {verb} no value. Fill in the value in TestBench and "
+            "synchronize again."
+        ),
+        protocol_code=ProtocolCode.INVALID_ATTRIBUTES,
+    )
+    return False
 
 
 def validate_control_fields(
