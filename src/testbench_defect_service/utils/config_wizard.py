@@ -434,6 +434,10 @@ def configure_client(
         except Exception:
             pass
 
+    prepare = getattr(config_class, "prepare_wizard_config", None)
+    if existing_config and callable(prepare):
+        existing_config = prepare(existing_config)
+
     existing_credentials = [
         name for name in credential_fields(config_class) if existing_config.get(name)
     ]

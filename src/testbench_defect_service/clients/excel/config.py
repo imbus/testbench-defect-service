@@ -646,6 +646,39 @@ def _setting(name: str, default: Any = None, **kwargs: Any) -> Any:
     return Field(description=spec.description, **kwargs)
 
 
+def _transition_pairs(transitions: list[Any], values: list[str]) -> list[dict[str, str]]:
+    """*transitions* as dicts, keeping those between *values* (all, without values)."""
+    pairs = []
+    for transition in transitions:
+        item = transition.model_dump() if isinstance(transition, BaseModel) else transition
+        if not isinstance(item, dict):
+            continue
+        from_state, to_state = item.get("from_state"), item.get("to_state")
+        if not from_state or not to_state:
+            continue
+        if values and (from_state not in values or to_state not in values):
+            continue
+        pairs.append({"from_state": from_state, "to_state": to_state})
+    return pairs
+
+
+def _with_status_transitions(control_fields: Any, transitions: list[Any]) -> Any:
+    """*control_fields* with *transitions* given to a 'status' field that has none.
+
+    Only transitions between values of that field are given: the field would refuse others.
+    """
+    if not isinstance(control_fields, list) or not transitions:
+        return control_fields
+    return [
+        {**field, "transitions": _transition_pairs(transitions, field.get("values") or [])}
+        if isinstance(field, dict)
+        and field.get("name") == "status"
+        and not field.get("transitions")
+        else field
+        for field in control_fields
+    ]
+
+
 class _ExcelSettings(BaseModel, LegacyExcelConfigMixin):
     """What the global config and a project override share: parsing and checks."""
 
@@ -744,6 +777,39 @@ class ExcelDefectClientConfig(_ExcelSettings):
     buffer_cleanup_interval_minutes: float = _setting("buffer_cleanup_interval_minutes", 1.0)
     buffer_max_age_minutes: float = _setting("buffer_max_age_minutes", 1440.0)
     buffer_max_size_mib: float = _setting("buffer_max_size_mib", 1024.0)
+
+    @classmethod
+    def prepare_wizard_config(cls, existing: dict[str, Any]) -> dict[str, Any]:
+        """*existing* with deprecated transitions shown on the 'status' control field.
+
+        A status field without transitions of its own is checked against the deprecated
+        `transitions` list instead - the project's own, else the global one. The wizard only
+        prompts transitions on control fields, so without this it would offer none selected
+        although that list applies. The list itself is left in place: a project that brings
+        its own control fields can still be relying on the global one.
+        """
+        prepared = dict(existing)
+        global_transitions = prepared.get("transitions") or []
+        prepared["control_fields"] = _with_status_transitions(
+            prepared.get("control_fields"), global_transitions
+        )
+        projects = prepared.get("projects")
+        if isinstance(projects, dict):
+            prepared["projects"] = {
+                name: (
+                    {
+                        **project,
+                        "control_fields": _with_status_transitions(
+                            project.get("control_fields"),
+                            project.get("transitions") or global_transitions,
+                        ),
+                    }
+                    if isinstance(project, dict) and project.get("control_fields")
+                    else project
+                )
+                for name, project in projects.items()
+            }
+        return prepared
 
     @property
     def explicit_readonly(self) -> bool | None:

@@ -5,7 +5,7 @@ stand-in that answers prompts by matching on the question text and records every
 that was asked.
 """
 
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 import questionary
@@ -462,3 +462,86 @@ class TestTransitionsArePickedPerState:
         assert result is not None
         assert script.matching("may change to") == []
         assert script.matching("add a state transition")
+
+
+class TestDeprecatedTransitionsStartSelected:
+    """Transitions still in the deprecated top-level list apply to 'status', so show them."""
+
+    STATUS: ClassVar[dict[str, Any]] = {
+        "name": "status",
+        "column_number": 4,
+        "values": ["New", "InProgress", "Done"],
+        "transitions": [],
+    }
+    LEGACY = (
+        {"from_state": "New", "to_state": "InProgress"},
+        {"from_state": "InProgress", "to_state": "Done"},
+    )
+
+    def test_status_field_gets_the_global_list_and_the_list_stays(self):
+        existing = {"transitions": list(self.LEGACY), "control_fields": [dict(self.STATUS)]}
+
+        prepared = ExcelDefectClientConfig.prepare_wizard_config(existing)
+
+        assert prepared["control_fields"][0]["transitions"] == list(self.LEGACY)
+        assert prepared["transitions"] == list(self.LEGACY)
+        assert existing["control_fields"][0]["transitions"] == []
+
+    def test_own_transitions_and_other_fields_are_left_alone(self):
+        own = [{"from_state": "Done", "to_state": "New"}]
+        priority = {"name": "priority", "column_number": 5, "values": ["New"], "transitions": []}
+        existing = {
+            "transitions": list(self.LEGACY),
+            "control_fields": [{**self.STATUS, "transitions": own}, priority],
+        }
+
+        prepared = ExcelDefectClientConfig.prepare_wizard_config(existing)
+
+        assert prepared["control_fields"][0]["transitions"] == own
+        assert prepared["control_fields"][1]["transitions"] == []
+
+    def test_states_that_are_not_values_are_left_out(self):
+        existing = {
+            "transitions": [*self.LEGACY, {"from_state": "New", "to_state": "Gone"}],
+            "control_fields": [dict(self.STATUS)],
+        }
+
+        prepared = ExcelDefectClientConfig.prepare_wizard_config(existing)
+
+        assert prepared["control_fields"][0]["transitions"] == list(self.LEGACY)
+
+    def test_a_project_falls_back_to_the_global_list(self):
+        existing = {
+            "transitions": list(self.LEGACY),
+            "projects": {
+                "own": {"control_fields": [dict(self.STATUS)], "transitions": None},
+                "inherits": {"worksheet_name": "Defects"},
+            },
+        }
+
+        prepared = ExcelDefectClientConfig.prepare_wizard_config(existing)
+
+        assert prepared["projects"]["own"]["control_fields"][0]["transitions"] == list(self.LEGACY)
+        assert prepared["projects"]["inherits"] == {"worksheet_name": "Defects"}
+
+    def test_the_wizard_shows_them_selected(self, monkeypatch):
+        WizardScript(
+            [
+                ("'New' may change to", ["InProgress"]),
+                ("'InProgress' may change to", ["Done"]),
+                ("'Done' may change to", []),
+            ]
+        ).install(monkeypatch)
+        offered = TestTransitionsArePickedPerState._record_checkboxes(monkeypatch)
+        prepared = ExcelDefectClientConfig.prepare_wizard_config(
+            {"transitions": list(self.LEGACY), "control_fields": [dict(self.STATUS)]}
+        )
+
+        result = wizard.prompt_model_fields(
+            ControlFields, existing_config=prepared["control_fields"][0]
+        )
+
+        assert offered["'New' may change to:"] == [("InProgress", True), ("Done", False)]
+        assert offered["'InProgress' may change to:"] == [("New", False), ("Done", True)]
+        assert result is not None
+        assert result["transitions"] == list(self.LEGACY)
