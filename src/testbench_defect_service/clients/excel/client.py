@@ -506,7 +506,7 @@ class ExcelDefectClient(AbstractDefectClient):
         # The id is what located the row; rewriting it would only reformat the cell.
         values.pop("id", None)
         keep_shortened_cells(values, current_row)
-        row_position = int(df.index.get_loc(row_label))
+        row_position = int(cast(int, df.index.get_loc(row_label)))
 
         try:
             write_defect_row(sync_context, target.path, target.config, row_position, values)
@@ -691,7 +691,7 @@ class ExcelDefectClient(AbstractDefectClient):
         row_label = self._locate_unique_row(df, target, defect_id, "delete", protocol)
         if row_label is None:
             return protocol
-        row_position = int(df.index.get_loc(row_label))
+        row_position = int(cast(int, df.index.get_loc(row_label)))
 
         try:
             delete_defect_row(target.path, target.config, row_position)
