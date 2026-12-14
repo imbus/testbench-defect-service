@@ -510,7 +510,13 @@ class UserDefinedAttributeConfig(BaseModel):
     column: int = Field(description="Column number in the Excel file for this attribute")
     type: ValueType = Field(description="Value type of this attribute")
     required: bool = Field(default=False, description="Whether this attribute is mandatory")
-    value: str | None = Field(default=None, description="Fixed default value for this attribute")
+    value: str | None = Field(
+        default=None,
+        description="Fixed default value for this attribute",
+        json_schema_extra={
+            "skip_if_wizard": True,
+        },
+    )
     trueValue: str | None = Field(
         default=None,
         description="Cell content that represents 'true'",
