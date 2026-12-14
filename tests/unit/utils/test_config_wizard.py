@@ -53,11 +53,11 @@ _DC_CLIENT_CONFIG = {
 
 
 def _mock_questionary(select_answer: str, text_answers: list[str], confirm_answer: bool = False):
-    """Return a questionary mock wired with the given .ask() answers."""
+    """Return a questionary mock wired with the given .unsafe_ask() answers."""
     questionary = MagicMock()
-    questionary.select.return_value.ask.return_value = select_answer
-    questionary.text.return_value.ask.side_effect = text_answers
-    questionary.confirm.return_value.ask.return_value = confirm_answer
+    questionary.select.return_value.unsafe_ask.return_value = select_answer
+    questionary.text.return_value.unsafe_ask.side_effect = text_answers
+    questionary.confirm.return_value.unsafe_ask.return_value = confirm_answer
     return questionary
 
 
@@ -65,7 +65,7 @@ def _mock_questionary(select_answer: str, text_answers: list[str], confirm_answe
 def test_wizard_refresh_token_path_returns_pasted_token() -> None:
     questionary = _mock_questionary("Enter a refresh token (Jira Cloud)", [])
     # The refresh token is a credential: it is asked for with a masked prompt.
-    questionary.password.return_value.ask.return_value = "pasted-refresh-token"
+    questionary.password.return_value.unsafe_ask.return_value = "pasted-refresh-token"
     with patch(f"{_WIZARD}.questionary", questionary):
         result = run_jira_oauth_wizard(_DC_CLIENT_CONFIG)
 

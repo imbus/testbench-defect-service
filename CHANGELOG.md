@@ -16,6 +16,10 @@ Brings the Excel client in line with the legacy DMProxy Excel connector it repla
   listed with its states, e.g. `State Transition 1 (NEW → Done)`, so a faulty transition can
   be picked out without scrolling back. Other unnamed list items show their values the same
   way.
+- Configuration wizard (`init`, `configure`, `set-credentials`, `set-client-credential`,
+  `migrate`): Ctrl+C now ends the wizard at whichever prompt it is pressed, with
+  "Configuration cancelled." and exit code 130. Before, an optional field took Ctrl+C as
+  an empty answer, printed "Cancelled by user" and went on to the next field.
 - Excel client: when a file has defect rows but not one ID matches `id_prefix` and
   `defect_id_digit_numbers`, the read now fails with a general `NO_DEFECT_FOUND` error
   naming the expected format. Before, each row was only skipped with an `IMPORT_ERROR`, so a

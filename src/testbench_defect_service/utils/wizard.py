@@ -188,7 +188,7 @@ def prompt_with_validation(
     """Prompt for input with validation and retry logic, returning the parsed value or None."""
 
     for attempt in range(max_retries):
-        answer = questionary.text(prompt_text, default=default).ask()
+        answer = questionary.text(prompt_text, default=default).unsafe_ask()
 
         if answer is None:
             return None
@@ -400,7 +400,7 @@ def prompt_for_existing_items_action(item_label: str) -> str | None:
             Choice("🗑️  Remove specific items", "remove"),
             Choice("🗑️  Remove all and start fresh", "remove_all"),
         ],
-    ).ask()
+    ).unsafe_ask()
 
 
 def select_items_for_action(
@@ -430,7 +430,7 @@ def select_items_for_action(
     selected: list[Any] | None = questionary.checkbox(
         f"Select {item_label}(s) to {verb}:",
         choices=choices,
-    ).ask()
+    ).unsafe_ask()
 
     if selected is None:
         return None
@@ -570,7 +570,7 @@ def prompt_list_of_models(
 
     while True:
         click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).ask()
+        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
         if should_add is None:
             return None
         if not should_add:
@@ -645,7 +645,7 @@ def prompt_for_new_unique_key(key_label: str, existing: dict[str, Any]) -> str |
     key = None
 
     while key is None:
-        key_input = questionary.text(f"{key_label}:").ask()
+        key_input = questionary.text(f"{key_label}:").unsafe_ask()
         if key_input is None:
             return None
 
@@ -698,7 +698,7 @@ def prompt_dict_of_models(
 
     while True:
         click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).ask()
+        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
         if should_add is None:
             return None
         if not should_add:
@@ -732,7 +732,7 @@ def prompt_plain_dict_value(
     """
     default = format_default_value(existing_value) if existing_value is not None else ""
     while True:
-        raw = questionary.text(f"Value for '{key}' ({value_hint}):", default=default).ask()
+        raw = questionary.text(f"Value for '{key}' ({value_hint}):", default=default).unsafe_ask()
         if raw is None:
             return None
         if not raw and existing_value is not None:
@@ -841,7 +841,7 @@ def prompt_key_value_dict(
 
     while True:
         click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).ask()
+        should_add = questionary.confirm(prompt_text, default=False).unsafe_ask()
         if should_add is None:
             return None
         if not should_add:
@@ -941,7 +941,7 @@ def handle_nested_model(
         click.echo()
         configure_it = questionary.confirm(
             f"Configure '{description}'? (optional — press N to skip)", default=False
-        ).ask()
+        ).unsafe_ask()
         if configure_it is None:
             return None
         if not configure_it:
@@ -993,7 +993,7 @@ def prompt_literal_field(
             (c for c in choices if isinstance(c, str) and c.startswith(str(default))),
             choices[0],
         )
-    return questionary.select(f"{description}:", choices=choices, default=default_val).ask()
+    return questionary.select(f"{description}:", choices=choices, default=default_val).unsafe_ask()
 
 
 def is_enum_field(field_type: Any) -> bool:
@@ -1006,18 +1006,18 @@ def prompt_enum_field(field_type: type[Enum], description: str, default: Any) ->
     choices = [str(member.value) for member in field_type]
     default_value = default.value if isinstance(default, Enum) else default
     default_val = str(default_value) if str(default_value) in choices else choices[0]
-    return questionary.select(f"{description}:", choices=choices, default=default_val).ask()
+    return questionary.select(f"{description}:", choices=choices, default=default_val).unsafe_ask()
 
 
 def prompt_bool_field(description: str, default: Any) -> Any:
     default_bool = bool(default) if default is not None else False
-    return questionary.confirm(f"{description}:", default=default_bool).ask()
+    return questionary.confirm(f"{description}:", default=default_bool).unsafe_ask()
 
 
 def prompt_path_field(description: str, default: Any, only_directories: bool = True) -> Any:
     return questionary.path(
         f"{description}:", default=default, only_directories=only_directories
-    ).ask()
+    ).unsafe_ask()
 
 
 def prompt_password_field(description: str, default: Any) -> Any:
@@ -1032,7 +1032,7 @@ def prompt_password_field(description: str, default: Any) -> Any:
         if has_default
         else f"{description}:"
     )
-    answer = questionary.password(label, default="").ask()
+    answer = questionary.password(label, default="").unsafe_ask()
     if has_default and answer == "":
         return default
     return answer
@@ -1161,7 +1161,7 @@ def validate_field_value(
         return True, None
 
 
-def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
+def prompt_model_fields(  # noqa: C901, PLR0912, PLR0913, PLR0915
     config_class: type[BaseModel],
     *,
     existing_config: dict[str, Any] | None = None,
@@ -1183,100 +1183,90 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
     config_dict: dict[str, Any] = {}
 
     while True:
-        try:
-            for field_name, field_info in config_class.model_fields.items():
-                if should_skip_field(
-                    field_name,
-                    field_info,
-                    config_dict,
-                    existing,
-                    allowed_fields,
-                    skip_fields,
-                    field_overrides,
-                ):
-                    carried = get_carried_over_value(
-                        field_name, field_info, existing, allowed_fields, skip_fields
-                    )
-                    if carried is not _MISSING:
-                        config_dict[field_name] = carried
-                    continue
-
-                field_value = get_field_value(field_name, field_info, existing)
-                env_var, env_value = get_env_value(field_info)
-                if env_value is not None:
-                    click.echo(f"✓ Using {env_var} from environment for {field_name}")
-                    continue
-
-                if is_list_of_models(field_info):
-                    result = handle_list_of_models(field_info, field_value)
-                    if result is None:
-                        return None
-                    config_dict[field_name] = result
-                    continue
-
-                if is_dict_of_models(field_info):
-                    dict_result: dict[str, dict] | None = handle_dict_of_models(
-                        field_info, field_value
-                    )
-                    if dict_result is None:
-                        return None
-                    config_dict[field_name] = dict_result
-                    continue
-
-                if is_plain_dict(field_info):
-                    plain_dict_result: dict[str, Any] | None = handle_plain_dict(
-                        field_info, field_value
-                    )
-                    if plain_dict_result is None:
-                        return None
-                    config_dict[field_name] = plain_dict_result
-                    continue
-
-                if is_nested_model(field_info):
-                    nested_result = handle_nested_model(field_name, field_info, field_value)
-                    if nested_result is None:
-                        return None
-                    if nested_result:  # empty dict {} means user skipped optional field
-                        config_dict[field_name] = nested_result
-                    continue
-
-                answer = prompt_single_field(
-                    field_name,
-                    field_info,
-                    field_value,
-                    field_overrides,
-                    config_class,
-                    config_dict,
+        for field_name, field_info in config_class.model_fields.items():
+            if should_skip_field(
+                field_name,
+                field_info,
+                config_dict,
+                existing,
+                allowed_fields,
+                skip_fields,
+                field_overrides,
+            ):
+                carried = get_carried_over_value(
+                    field_name, field_info, existing, allowed_fields, skip_fields
                 )
-                if answer is not None:
-                    config_dict[field_name] = answer
-                elif is_field_required(field_name, field_info, field_overrides):
-                    field_description = get_field_description(
-                        field_name, field_info, field_overrides
-                    )
-                    click.echo(
-                        f"\n⚠️  Required field '{field_description}' was not provided. "
-                        "Configuration cancelled."
-                    )
+                if carried is not _MISSING:
+                    config_dict[field_name] = carried
+                continue
+
+            field_value = get_field_value(field_name, field_info, existing)
+            env_var, env_value = get_env_value(field_info)
+            if env_value is not None:
+                click.echo(f"✓ Using {env_var} from environment for {field_name}")
+                continue
+
+            if is_list_of_models(field_info):
+                result = handle_list_of_models(field_info, field_value)
+                if result is None:
                     return None
+                config_dict[field_name] = result
+                continue
 
-            try:
-                config_class.model_validate(
-                    with_file_sourced_placeholders(config_class, config_dict)
+            if is_dict_of_models(field_info):
+                dict_result: dict[str, dict] | None = handle_dict_of_models(field_info, field_value)
+                if dict_result is None:
+                    return None
+                config_dict[field_name] = dict_result
+                continue
+
+            if is_plain_dict(field_info):
+                plain_dict_result: dict[str, Any] | None = handle_plain_dict(
+                    field_info, field_value
                 )
-                return config_dict
-            except ValidationError as e:
-                click.echo("\n❌ Configuration validation failed:")
-                for error in e.errors():
-                    error_loc = error.get("loc", ())
-                    error_msg = error.get("msg", "Invalid value")
-                    if error_loc:
-                        click.echo(f"  • {error_loc[0]}: {error_msg}")
-                    else:
-                        click.echo(f"  • {error_msg}")
-                click.echo("\n🔄 Re-running configuration wizard...\n")
-                existing = {**existing, **config_dict}
-                config_dict = {}
+                if plain_dict_result is None:
+                    return None
+                config_dict[field_name] = plain_dict_result
+                continue
 
-        except KeyboardInterrupt:
-            return None
+            if is_nested_model(field_info):
+                nested_result = handle_nested_model(field_name, field_info, field_value)
+                if nested_result is None:
+                    return None
+                if nested_result:  # empty dict {} means user skipped optional field
+                    config_dict[field_name] = nested_result
+                continue
+
+            answer = prompt_single_field(
+                field_name,
+                field_info,
+                field_value,
+                field_overrides,
+                config_class,
+                config_dict,
+            )
+            if answer is not None:
+                config_dict[field_name] = answer
+            elif is_field_required(field_name, field_info, field_overrides):
+                field_description = get_field_description(field_name, field_info, field_overrides)
+                click.echo(
+                    f"\n⚠️  Required field '{field_description}' was not provided. "
+                    "Configuration cancelled."
+                )
+                return None
+
+        try:
+            config_class.model_validate(with_file_sourced_placeholders(config_class, config_dict))
+            return config_dict
+        except ValidationError as e:
+            click.echo("\n❌ Configuration validation failed:")
+            for error in e.errors():
+                error_loc = error.get("loc", ())
+                error_msg = error.get("msg", "Invalid value")
+                if error_loc:
+                    click.echo(f"  • {error_loc[0]}: {error_msg}")
+                else:
+                    click.echo(f"  • {error_msg}")
+            click.echo("\n🔄 Re-running configuration wizard...\n")
+            existing = {**existing, **config_dict}
+            config_dict = {}

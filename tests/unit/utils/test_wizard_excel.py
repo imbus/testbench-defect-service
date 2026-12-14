@@ -70,7 +70,7 @@ class WizardScript:
             def __init__(self, value: Any):
                 self._value = value
 
-            def ask(self) -> Any:
+            def unsafe_ask(self) -> Any:
                 return self._value
 
         def _make(kind: str, fallback: Any):
