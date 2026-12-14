@@ -9,7 +9,10 @@ from typing import Any, ClassVar
 
 import pytest
 import questionary
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
+from testbench_defect_service.cli import print_wizard_banner
 from testbench_defect_service.clients.excel.config import (
     ControlFields,
     ExcelDefectClientConfig,
@@ -545,3 +548,154 @@ class TestDeprecatedTransitionsStartSelected:
         assert offered["'InProgress' may change to:"] == [("New", False), ("Done", True)]
         assert result is not None
         assert result["transitions"] == list(self.LEGACY)
+
+
+class TestBackKey:
+    """Ctrl+B answers BACK, and the wizard returns to the previous question."""
+
+    @staticmethod
+    def _record_text_defaults(monkeypatch) -> list[tuple[str, Any]]:
+        """Record every text question with the default it was offered."""
+        asked: list[tuple[str, Any]] = []
+        scripted = wizard.questionary.text
+
+        def _text(message: str, *args: Any, **kwargs: Any):
+            asked.append((message, kwargs.get("default")))
+            return scripted(message, *args, **kwargs)
+
+        monkeypatch.setattr(wizard.questionary, "text", _text)
+        return asked
+
+    def test_the_key_answers_back_in_a_real_prompt(self):
+
+        with create_pipe_input() as pipe:
+            question = questionary.text("Name:", input=pipe, output=DummyOutput())
+            pipe.send_text("\x02")  # Ctrl+B
+            assert wizard.ask(question) is wizard.BACK
+
+        with create_pipe_input() as pipe:
+            question = questionary.text("Name:", input=pipe, output=DummyOutput())
+            pipe.send_text("status\r")
+            assert wizard.ask(question) == "status"
+
+    def test_back_returns_to_the_previous_field_with_its_answer(self, monkeypatch):
+        WizardScript(
+            [
+                ("Control field name", "status"),
+                ("Column number", "7"),
+                ("Allowed values", wizard.BACK),
+                ("Column number", wizard.BACK),
+                ("Control field name", "priority"),
+                ("Column number", "8"),
+                ("Allowed values", "High,Low"),
+            ]
+        ).install(monkeypatch)
+        asked = self._record_text_defaults(monkeypatch)
+
+        result = wizard.prompt_model_fields(ControlFields)
+
+        assert result is not None
+        assert result["name"] == "priority"
+        assert result["column_number"] == 8
+        assert result["values"] == ["High", "Low"]
+        names = [default for message, default in asked if "Control field name" in message]
+        columns = [default for message, default in asked if "Column number" in message]
+        # Going back offers the earlier answers as defaults.
+        assert names[-1] == "status"
+        assert columns[1] == "7"
+
+    def test_back_at_the_first_question_asks_it_again(self, monkeypatch, capsys):
+        script = WizardScript(
+            [
+                ("Control field name", wizard.BACK),
+                ("Control field name", "status"),
+                ("Column number", "7"),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(ControlFields)
+
+        assert result is not None
+        assert result["name"] == "status"
+        assert len(script.matching("Control field name")) == 2
+        assert "first question of this section" in capsys.readouterr().out
+
+    def test_back_in_the_transitions_returns_to_the_previous_value(self, monkeypatch):
+        WizardScript(
+            [
+                ("Restrict which state changes", True),
+                ("'New' may change to", ["Done"]),
+                ("'In Progress' may change to", wizard.BACK),
+                ("'New' may change to", ["In Progress"]),
+                ("'In Progress' may change to", ["Done"]),
+                ("'Done' may change to", []),
+            ]
+        ).install(monkeypatch)
+        offered = TestTransitionsArePickedPerState._record_checkboxes(monkeypatch)
+
+        result = wizard.prompt_state_transitions(["New", "In Progress", "Done"], None, "status")
+
+        # The second visit to 'New' shows what was ticked on the first.
+        assert offered["'New' may change to:"] == [("In Progress", False), ("Done", True)]
+        assert result == [
+            {"from_state": "New", "to_state": "In Progress"},
+            {"from_state": "In Progress", "to_state": "Done"},
+        ]
+
+    def test_back_from_the_first_value_asks_whether_to_restrict_again(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("Restrict which state changes", True),
+                ("'New' may change to", wizard.BACK),
+                ("Restrict which state changes", False),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_state_transitions(["New", "Done"], None, "status")
+
+        assert result == []
+        assert len(script.matching("Restrict which state changes")) == 2
+
+    def test_back_from_the_transitions_returns_to_the_values(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("Control field name", "status"),
+                ("Column number", "7"),
+                ("Allowed values", "Open,Closed"),
+                ("Restrict which state changes", wizard.BACK),
+                ("Allowed values", "Open,Closed,Done"),
+                ("Restrict which state changes", False),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(ControlFields)
+
+        assert result is not None
+        assert result["values"] == ["Open", "Closed", "Done"]
+        assert len(script.matching("Allowed values")) == 2
+
+    def test_back_from_the_first_list_question_returns_to_the_field_before(self, monkeypatch):
+        script = WizardScript(
+            [
+                ("Control field name", "status"),
+                ("Column number", "7"),
+                ("Allowed values", "Open"),
+                ("add a state transition", wizard.BACK),
+                ("Allowed values", "Open"),
+                ("add a state transition", False),
+            ]
+        ).install(monkeypatch)
+
+        result = wizard.prompt_model_fields(ControlFields)
+
+        assert result is not None
+        assert result["transitions"] == []
+        assert len(script.matching("Allowed values")) == 2
+
+    def test_the_wizard_banner_names_the_key(self, capsys):
+
+        print_wizard_banner()
+
+        output = capsys.readouterr().out
+        assert "Ctrl+B" in output
+        assert "previous question" in output

@@ -30,6 +30,7 @@ from testbench_defect_service.utils.config_wizard import (
     show_main_menu,
     view_current_config,
 )
+from testbench_defect_service.utils.wizard import BACK_KEY_HINT
 
 
 def print_service_banner():
@@ -44,7 +45,8 @@ def print_service_banner():
 def print_wizard_banner():
     click.echo("╔════════════════════════════════════════════════════════╗")
     click.echo("║  TestBench Defect Service - Configuration Wizard       ║")
-    click.echo("╚════════════════════════════════════════════════════════╝\n")
+    click.echo("╚════════════════════════════════════════════════════════╝")
+    click.echo(f"⌨️  {BACK_KEY_HINT}\n")
 
 
 @click.group()

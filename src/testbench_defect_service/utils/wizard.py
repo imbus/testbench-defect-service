@@ -6,6 +6,7 @@ from typing import Any, Literal, TypedDict, cast, get_args, get_origin
 
 import click
 import questionary
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
@@ -19,6 +20,46 @@ from testbench_defect_service.utils.credentials import (
 )
 
 _MISSING = object()
+
+
+class _Back:
+    """The answer of a prompt left with the back key: go to the previous question."""
+
+    def __repr__(self) -> str:
+        return "BACK"
+
+
+#: Answer of a prompt asked through `ask` when the user pressed `BACK_KEY`.
+BACK: Any = _Back()
+#: prompt_toolkit key that goes back one question, and how the wizard names it.
+BACK_KEY = "c-b"
+BACK_KEY_LABEL = "Ctrl+B"
+#: Shown when the wizard starts, so the key is known before the first question.
+BACK_KEY_HINT = (
+    f"Press {BACK_KEY_LABEL} to go back to the previous question of the current section; "
+    "your answer is kept as its default. Press Ctrl+C to cancel."
+)
+
+
+def ask(question: Any) -> Any:
+    """Ask *question* (a questionary prompt), answering `BACK` when `BACK_KEY` is pressed.
+
+    Only callers that handle `BACK` ask through here; every other prompt keeps the key's
+    usual meaning (in a text field Ctrl+B moves the cursor left).
+    """
+    application = getattr(question, "application", None)
+    if application is not None:
+        back_bindings = KeyBindings()
+
+        @back_bindings.add(BACK_KEY, eager=True)
+        def _go_back(event: Any) -> None:
+            event.app.exit(result=BACK)
+
+        application.key_bindings = merge_key_bindings(
+            [application.key_bindings or KeyBindings(), back_bindings]
+        )
+    return question.ask()
+
 
 # Constants for json_schema_extra keys
 SCHEMA_KEYS = {
@@ -190,10 +231,10 @@ def prompt_with_validation(
     """Prompt for input with validation and retry logic, returning the parsed value or None."""
 
     for attempt in range(max_retries):
-        answer = questionary.text(prompt_text, default=default).ask()
+        answer = ask(questionary.text(prompt_text, default=default))
 
-        if answer is None:
-            return None
+        if answer is None or answer is BACK:
+            return answer
 
         if not answer and not is_required:
             return answer
@@ -385,16 +426,18 @@ def is_field_required(
     return field_info.is_required()
 
 
-def prompt_for_existing_items_action(item_label: str) -> str | None:
+def prompt_for_existing_items_action(item_label: str, allow_back: bool = False) -> Any:
     """Prompt user for action on existing items.
 
     Args:
         item_label: Display label for items
+        allow_back: Whether the back key answers `BACK`
 
     Returns:
-        Action string ('keep_all', 'edit', 'remove', 'remove_all') or None if cancelled
+        Action string ('keep_all', 'edit', 'remove', 'remove_all'), `BACK` (only with
+        *allow_back*), or None if cancelled
     """
-    return questionary.select(  # type: ignore[no-any-return]
+    question = questionary.select(
         f"What would you like to do with existing {item_label}s?",
         choices=[
             Choice("✓ Keep all as-is", "keep_all"),
@@ -402,7 +445,8 @@ def prompt_for_existing_items_action(item_label: str) -> str | None:
             Choice("🗑️  Remove specific items", "remove"),
             Choice("🗑️  Remove all and start fresh", "remove_all"),
         ],
-    ).ask()
+    )
+    return ask(question) if allow_back else question.ask()
 
 
 def select_items_for_action(
@@ -502,9 +546,9 @@ def handle_existing_list_of_models(
         click.echo(f"  {i}. {description}")
 
     click.echo()
-    action = prompt_for_existing_items_action(item_label)
-    if action is None:
-        return None
+    action = prompt_for_existing_items_action(item_label, allow_back=True)
+    if action is None or action is BACK:
+        return action
 
     if action == "remove_all":
         return result
@@ -564,17 +608,20 @@ def prompt_list_of_models(
         existing_result = handle_existing_list_of_models(
             existing, item_class, item_label, schema_extra.get("item_summary")
         )
-        if existing_result is None:
-            return None
+        if existing_result is None or existing_result is BACK:
+            return existing_result
         result = existing_result
 
     prompt_text = add_prompt if not result else add_another_prompt
 
     while True:
         click.echo()
-        should_add = questionary.confirm(prompt_text, default=False).ask()
-        if should_add is None:
-            return None
+        question = questionary.confirm(prompt_text, default=False)
+        # Only the list's first question leads back to the field before the list.
+        first_question = not existing and not result
+        should_add = ask(question) if first_question else question.ask()
+        if should_add is None or should_add is BACK:
+            return should_add
         if not should_add:
             break
 
@@ -914,6 +961,40 @@ def _echo_configured_transitions(
             click.echo(f"  {from_state} → {', '.join(targets)}")
 
 
+def _pick_targets_per_state(states: list[str], chosen: dict[str, list[str]]) -> Any:
+    """Tick, for each of *states* in turn, the states it may change to; updates *chosen*.
+
+    The back key returns to the previous state, its ticks kept.
+
+    Returns:
+        True when every state was answered, `BACK` when the user went back from the first
+        one, None when cancelled.
+    """
+    position = 0
+    while position < len(states):
+        from_state = states[position]
+        selected = ask(
+            questionary.checkbox(
+                f"'{from_state}' may change to:",
+                choices=[
+                    Choice(title=to_state, value=to_state, checked=to_state in chosen[from_state])
+                    for to_state in states
+                    if to_state != from_state
+                ],
+            )
+        )
+        if selected is None:
+            return None
+        if selected is BACK:
+            if position == 0:
+                return BACK
+            position -= 1
+            continue
+        chosen[from_state] = list(selected)
+        position += 1
+    return True
+
+
 def prompt_state_transitions(
     states: list[str],
     existing: list[dict | BaseModel] | None,
@@ -958,37 +1039,41 @@ def prompt_state_transitions(
 
     _echo_configured_transitions(states, existing_pairs, owner_label)
 
-    click.echo()
-    restrict = questionary.confirm(
-        f"Restrict which state changes are allowed for '{owner_label}'?",
-        default=bool(existing_pairs),
-    ).ask()
-    if restrict is None:
-        return None
-    if not restrict:
-        return []
+    # The targets ticked per state: the configured ones first, then the latest answers, so
+    # going back to a state shows what was picked for it.
+    chosen = {state: [to for frm, to in existing_pairs if frm == state] for state in states}
+    while True:
+        click.echo()
+        restrict = ask(
+            questionary.confirm(
+                f"Restrict which state changes are allowed for '{owner_label}'?",
+                default=bool(existing_pairs),
+            )
+        )
+        if restrict is None or restrict is BACK:
+            return restrict
+        if not restrict:
+            return []
 
-    click.echo(
-        f"\n📌 For each '{owner_label}' value, select the values it may change to:"
-        "\n   ↑/↓ move, Space selects, Enter confirms. Keeping the same value is always allowed.\n"
-    )
-    result: list[dict] = []
-    for from_state in states:
-        selected: list[str] | None = questionary.checkbox(
-            f"'{from_state}' may change to:",
-            choices=[
-                Choice(
-                    title=to_state,
-                    value=to_state,
-                    checked=(from_state, to_state) in existing_pairs,
-                )
-                for to_state in states
-                if to_state != from_state
-            ],
-        ).ask()
-        if selected is None:
+        click.echo(
+            f"\n📌 For each '{owner_label}' value, select the values it may change to:"
+            "\n   ↑/↓ move, Space selects, Enter confirms, "
+            f"{BACK_KEY_LABEL} goes back to the previous value."
+            "\n   Keeping the same value is always allowed.\n"
+        )
+        picked = _pick_targets_per_state(states, chosen)
+        if picked is None:
             return None
-        result.extend({from_field: from_state, to_field: to_state} for to_state in selected)
+        if picked is not BACK:
+            break
+        # Back from the first value: ask again whether to restrict at all.
+
+    result: list[dict] = [
+        {from_field: from_state, to_field: to_state}
+        for from_state in states
+        for to_state in states
+        if to_state in chosen[from_state]
+    ]
 
     if not result:
         click.echo(
@@ -1120,7 +1205,7 @@ def prompt_literal_field(
             (c for c in choices if isinstance(c, str) and c.startswith(str(default))),
             choices[0],
         )
-    return questionary.select(f"{description}:", choices=choices, default=default_val).ask()
+    return ask(questionary.select(f"{description}:", choices=choices, default=default_val))
 
 
 def is_enum_field(field_type: Any) -> bool:
@@ -1133,18 +1218,18 @@ def prompt_enum_field(field_type: type[Enum], description: str, default: Any) ->
     choices = [str(member.value) for member in field_type]
     default_value = default.value if isinstance(default, Enum) else default
     default_val = str(default_value) if str(default_value) in choices else choices[0]
-    return questionary.select(f"{description}:", choices=choices, default=default_val).ask()
+    return ask(questionary.select(f"{description}:", choices=choices, default=default_val))
 
 
 def prompt_bool_field(description: str, default: Any) -> Any:
     default_bool = bool(default) if default is not None else False
-    return questionary.confirm(f"{description}:", default=default_bool).ask()
+    return ask(questionary.confirm(f"{description}:", default=default_bool))
 
 
 def prompt_path_field(description: str, default: Any, only_directories: bool = True) -> Any:
-    return questionary.path(
-        f"{description}:", default=default, only_directories=only_directories
-    ).ask()
+    return ask(
+        questionary.path(f"{description}:", default=default, only_directories=only_directories)
+    )
 
 
 def prompt_password_field(description: str, default: Any) -> Any:
@@ -1159,7 +1244,7 @@ def prompt_password_field(description: str, default: Any) -> Any:
         if has_default
         else f"{description}:"
     )
-    answer = questionary.password(label, default="").ask()
+    answer = ask(questionary.password(label, default=""))
     if has_default and answer == "":
         return default
     return answer
@@ -1219,8 +1304,8 @@ def prompt_single_field(  # noqa: C901, PLR0912, PLR0913
                     prompt_text, default_display, field_type, is_required
                 )
 
-            if raw_answer is None:
-                return None
+            if raw_answer is None or raw_answer is BACK:
+                return raw_answer
 
             answer = normalize_answer(raw_answer)
 
@@ -1288,7 +1373,51 @@ def validate_field_value(
         return True, None
 
 
-def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
+def _prompt_one_field(  # noqa: PLR0911, PLR0913
+    field_name: str,
+    field_info: FieldInfo,
+    field_value: Any,
+    field_overrides: dict[str, FieldPromptOptions],
+    config_class: type[BaseModel],
+    config_dict: dict[str, Any],
+) -> Any:
+    """Ask for one field of *config_class*, whatever its kind.
+
+    Returns:
+        The value; `_MISSING` when the field gets none (an optional field left empty);
+        `BACK` when the user went back; None when the configuration was cancelled.
+    """
+    if is_list_of_models(field_info):
+        return handle_list_of_models(field_info, field_value, config_dict)
+
+    if is_dict_of_models(field_info):
+        return handle_dict_of_models(field_info, field_value)
+
+    if is_plain_dict(field_info):
+        return handle_plain_dict(field_info, field_value)
+
+    if is_nested_model(field_info):
+        nested_result = handle_nested_model(field_name, field_info, field_value)
+        if nested_result is None:
+            return None
+        # An empty dict means the user skipped the optional nested model.
+        return nested_result if nested_result else _MISSING
+
+    answer = prompt_single_field(
+        field_name, field_info, field_value, field_overrides, config_class, config_dict
+    )
+    if answer is not None:
+        return answer
+    if is_field_required(field_name, field_info, field_overrides):
+        field_description = get_field_description(field_name, field_info, field_overrides)
+        click.echo(
+            f"\n⚠️  Required field '{field_description}' was not provided. Configuration cancelled."
+        )
+        return None
+    return _MISSING
+
+
+def prompt_model_fields(  # noqa: C901, PLR0912, PLR0913, PLR0915
     config_class: type[BaseModel],
     *,
     existing_config: dict[str, Any] | None = None,
@@ -1308,10 +1437,15 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
         click.echo(f"Configure fields for {config_class.__name__}\n")
 
     config_dict: dict[str, Any] = {}
+    fields = list(config_class.model_fields.items())
 
     while True:
         try:
-            for field_name, field_info in config_class.model_fields.items():
+            #: Indices of the fields that were asked, so BACK knows where to return to.
+            asked: list[int] = []
+            index = 0
+            while index < len(fields):
+                field_name, field_info = fields[index]
                 if should_skip_field(
                     field_name,
                     field_info,
@@ -1326,66 +1460,41 @@ def prompt_model_fields(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
                     )
                     if carried is not _MISSING:
                         config_dict[field_name] = carried
+                    index += 1
                     continue
 
                 field_value = get_field_value(field_name, field_info, existing)
                 env_var, env_value = get_env_value(field_info)
                 if env_value is not None:
                     click.echo(f"✓ Using {env_var} from environment for {field_name}")
+                    index += 1
                     continue
 
-                if is_list_of_models(field_info):
-                    result = handle_list_of_models(field_info, field_value, config_dict)
-                    if result is None:
-                        return None
-                    config_dict[field_name] = result
-                    continue
-
-                if is_dict_of_models(field_info):
-                    dict_result: dict[str, dict] | None = handle_dict_of_models(
-                        field_info, field_value
-                    )
-                    if dict_result is None:
-                        return None
-                    config_dict[field_name] = dict_result
-                    continue
-
-                if is_plain_dict(field_info):
-                    plain_dict_result: dict[str, Any] | None = handle_plain_dict(
-                        field_info, field_value
-                    )
-                    if plain_dict_result is None:
-                        return None
-                    config_dict[field_name] = plain_dict_result
-                    continue
-
-                if is_nested_model(field_info):
-                    nested_result = handle_nested_model(field_name, field_info, field_value)
-                    if nested_result is None:
-                        return None
-                    if nested_result:  # empty dict {} means user skipped optional field
-                        config_dict[field_name] = nested_result
-                    continue
-
-                answer = prompt_single_field(
-                    field_name,
-                    field_info,
-                    field_value,
-                    field_overrides,
-                    config_class,
-                    config_dict,
+                answer = _prompt_one_field(
+                    field_name, field_info, field_value, field_overrides, config_class, config_dict
                 )
-                if answer is not None:
-                    config_dict[field_name] = answer
-                elif is_field_required(field_name, field_info, field_overrides):
-                    field_description = get_field_description(
-                        field_name, field_info, field_overrides
-                    )
-                    click.echo(
-                        f"\n⚠️  Required field '{field_description}' was not provided. "
-                        "Configuration cancelled."
-                    )
+                if answer is None:
                     return None
+                if answer is BACK:
+                    if not asked:
+                        click.echo("\n↩️  This is the first question of this section.")
+                        continue
+                    index = asked.pop()
+                    # Answers from here on become defaults, so going forward again keeps them.
+                    later = [name for name, _ in fields[index:]]
+                    existing = {
+                        **existing,
+                        **{name: config_dict[name] for name in later if name in config_dict},
+                    }
+                    for name in later:
+                        config_dict.pop(name, None)
+                    click.echo("\n↩️  Back to the previous question.")
+                    continue
+
+                asked.append(index)
+                if answer is not _MISSING:
+                    config_dict[field_name] = answer
+                index += 1
 
             try:
                 config_class.model_validate(
