@@ -1,5 +1,5 @@
 ---
-sidebar_position: 5
+sidebar_position: 6
 title: TestBench Integration
 ---
 # TestBench Integration
@@ -84,7 +84,7 @@ If you configured HTTPS, use `https://` instead and ensure the TestBench host tr
 
 ## Migrating from the legacy Defect Service
 
-To switch an existing TestBench installation from the legacy Defect Service to this service, follow [Migration](migration.md#from-the-legacy-defect-service-to-the-new-service). The new service name must be exactly the same as the old one.
+To switch an existing TestBench installation from the legacy Defect Service to this service, follow [Migration](migration.md#from-the-legacy-defect-service-to-the-new-service). The new service name must be exactly the same as the old one. To convert an existing Jira `.conf` or Excel `.properties` wrapper file into a `config.toml`, see [Converting a legacy wrapper configuration](migration.md#converting-a-legacy-wrapper-configuration).
 
 ---
 

@@ -2,16 +2,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
-
-class SyncCommandConfig(BaseModel):
-    scheduled: str | None = Field(default=None, description="Scheduled command")
-    manual: str | None = Field(default=None, description="Manual command")
-    partial: str | None = Field(default=None, description="Partial command")
-
-
-class PhaseCommands(BaseModel):
-    presync: SyncCommandConfig | None = Field(default=None, description="Pre-sync commands")
-    postsync: SyncCommandConfig | None = Field(default=None, description="Post-sync commands")
+from testbench_defect_service.models.config import PhaseCommands
 
 
 class ProjectConfig(BaseModel):

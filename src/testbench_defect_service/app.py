@@ -7,16 +7,19 @@ from testbench_defect_service.config import AppConfig
 from testbench_defect_service.docs import docs_router
 from testbench_defect_service.exceptions import (
     AppErrorHandler,
+    SyncHookError,
     handle_jira_error,
+    handle_sync_hook_error,
     handle_validation_error,
 )
-from testbench_defect_service.log import get_logging_dict
+from testbench_defect_service.log import get_logging_dict, logger
 from testbench_defect_service.middleware import check_request_auth, log_request, log_response
 from testbench_defect_service.routes import router
 from testbench_defect_service.utils.dependencies import (
     check_excel_dependencies,
     check_jira_dependencies,
 )
+from testbench_defect_service.utils.motd import build_client_motd
 
 
 def register_middlewares(app: Sanic) -> None:
@@ -29,6 +32,7 @@ def register_middlewares(app: Sanic) -> None:
 def register_exception_handlers(app: Sanic) -> None:
     """Register application exception handlers."""
     app.exception(ValidationError)(handle_validation_error)
+    app.exception(SyncHookError)(handle_sync_hook_error)
     try:
         from jira import JIRAError  # noqa: PLC0415
 
@@ -44,6 +48,14 @@ def check_dependencies(app: Sanic) -> None:
 
     if "JiraDefectClient" in app.config.CLIENT_CLASS:
         check_jira_dependencies(raise_on_missing=True)
+
+
+def register_client_motd(app: Sanic, config: AppConfig) -> None:
+    """Show the configured reader in Sanic's startup MOTD box."""
+    try:
+        app.config.MOTD_DISPLAY.update(build_client_motd(config))
+    except Exception:
+        logger.debug("Could not build the reader MOTD rows", exc_info=True)
 
 
 def create_app(name: str, config: AppConfig | None = None) -> Sanic:
@@ -66,6 +78,9 @@ def create_app(name: str, config: AppConfig | None = None) -> Sanic:
 
     # Validate dependencies
     check_dependencies(app)
+
+    # Summarise the configured reader in the startup MOTD
+    register_client_motd(app, config)
 
     # Setup application
     register_middlewares(app)

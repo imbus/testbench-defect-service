@@ -16,6 +16,7 @@ except ImportError:
     javaproperties = None  # type: ignore[assignment]
 
 from testbench_defect_service.models.config import DefectServiceConfig
+from testbench_defect_service.utils.properties import read_properties
 
 CONFIG_PREFIX = "testbench-defect-service"
 
@@ -184,13 +185,12 @@ def load_toml_config(config_path: Path) -> dict[str, Any]:
 
 def load_properties_config(config_path: Path) -> dict[str, Any]:
     """Load .properties configuration if the config file exists."""
-    if not config_path.exists() or javaproperties is None:
+    if not config_path.exists():
         return {}
 
     try:
-        with config_path.open("r") as config_file:
-            return javaproperties.load(config_file)  # type: ignore[no-any-return]
-    except (OSError, UnicodeDecodeError) as e:
+        return read_properties(config_path)
+    except OSError as e:
         click.echo(f"⚠️  Error loading {config_path}: {e}")
         return {}
 

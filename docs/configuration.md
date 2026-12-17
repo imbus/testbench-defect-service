@@ -16,6 +16,9 @@ testbench-defect-service configure         # Update an existing config
 testbench-defect-service set-credentials   # Update credentials only
 ```
 
+Migrating from a legacy wrapper? `testbench-defect-service migrate` converts an existing Jira
+`.conf` or Excel `.properties` file into this format — see the [Migration guide](migration.md).
+
 See [CLI Commands](cli.md) for all options.
 :::
 
@@ -139,6 +142,15 @@ salt = "your_generated_salt"
 ```
 
 All API endpoints (except Swagger UI) require **HTTP Basic Authentication**.
+
+:::warning[Basic Authentication needs TLS]
+Basic Authentication sends the user name and password with every request, only
+Base64-encoded. Over plain HTTP anyone on the network path can read them. Serve the API over
+HTTPS — with [`ssl_cert` and `ssl_key`](#https--tls) or behind a
+[reverse proxy](#reverse-proxy) that terminates TLS — whenever TestBench reaches the service
+over a network. Plain HTTP is only acceptable when the service listens on `127.0.0.1` and
+TestBench runs on the same machine.
+:::
 
 #### Setting credentials
 
@@ -272,15 +284,24 @@ file_path  = "testbench-defect-service.log"
 
 ## Pre/post sync commands
 
-Both clients support running shell commands before and after TestBench syncs defects, configured under a `commands` subsection.
+The built-in clients support running shell commands before and after TestBench syncs defects, configured under a `commands` subsection.
 
 | Option | Description |
 |--------|-------------|
 | `scheduled` | Script or executable to run during automatic (scheduled) syncs. |
 | `manual` | Script or executable to run during manual syncs. |
 | `partial` | Script or executable to run during partial syncs. |
+| `timeout_seconds` | Seconds a hook may run before it is stopped, together with every process it started. Default `600`. Set next to `presync` / `postsync`, directly under `commands`. |
 
-The process is launched via `subprocess` and the service waits for it to complete before continuing.
+The service waits for the script to complete before continuing. The script must be a `.bat`, `.sh` or `.exe` file. What it prints to stdout and stderr is written to the service log (shortened to 4000 characters per stream): at INFO level when it succeeds, at ERROR level when it fails.
+
+Each value is either the bare path of a script, which is then called with the project name and the sync type as arguments, or a command line: the script followed by its own arguments, each quoted where it contains a space. A command line is run with exactly the arguments written. For the Excel client every `%1` in the arguments, also inside one such as `--file=%1`, is replaced by the full path of the project's defect file:
+
+```toml
+manual = '"C:\scripts\export.bat" "%1"'
+```
+
+**A failed hook stops the sync.** If a hook cannot be run, exits with a non-zero code or exceeds `timeout_seconds`, the service answers the `sync/before` or `sync/after` call with HTTP `424 Failed Dependency`, and the response carries the errors in its `protocol`. TestBench then reports the sync as failed. A failed pre-sync hook means TestBench does not sync at all, so it never works with a file the hook did not check out or refresh. A failed post-sync hook marks a sync as failed even though it already ran, so a check-in that did not happen is not taken for a success. The legacy DMProxy connectors behaved the same way.
 
 **Example:**
 
@@ -292,6 +313,9 @@ scheduled = "C:\\scripts\\before-sync.bat"
 
 [testbench-defect-service.client_config.commands.postsync]
 scheduled = "C:\\scripts\\after-sync.bat"
+
+[testbench-defect-service.client_config.commands]
+timeout_seconds = 300
 
 # Per-project override
 [testbench-defect-service.client_config.projects.<project-key>.commands.presync]
@@ -305,6 +329,7 @@ scheduled = "C:\\scripts\\project-before.bat"
 Each backend client has its own configuration (`[testbench-defect-service.client_config]` section or as separate configuration file). See the individual client documentation for the full option reference:
 
 - [JSONL Client configuration](clients/jsonl-client.md#configuration)
+- [Excel Client configuration](clients/excel-client.md#configuration)
 - [Jira Client configuration](clients/jira-client.md#configuration)
 
 ---

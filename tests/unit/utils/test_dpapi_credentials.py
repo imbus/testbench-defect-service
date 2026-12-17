@@ -79,7 +79,7 @@ def password_answers():
     with patch.object(config_wizard.questionary, "password") as password:
 
         def _queue(*answers: str | None) -> None:
-            password.return_value.ask.side_effect = list(answers)
+            password.return_value.unsafe_ask.side_effect = list(answers)
 
         yield _queue
 
@@ -359,7 +359,7 @@ def test_storage_is_plain_text_without_asking_off_windows(monkeypatch: pytest.Mo
 @pytest.mark.usefixtures("fake_dpapi")
 def test_storage_prompt_offers_user_machine_and_plain():
     with patch.object(config_wizard.questionary, "select") as select:
-        select.return_value.ask.return_value = config_wizard.STORAGE_DPAPI_USER
+        select.return_value.unsafe_ask.return_value = config_wizard.STORAGE_DPAPI_USER
         assert config_wizard.choose_credential_storage() == config_wizard.STORAGE_DPAPI_USER
     choices = select.call_args.kwargs["choices"]
     assert [choice.value for choice in choices] == [
@@ -394,7 +394,7 @@ def test_dc_code_exchange_reads_the_client_secret_from_a_secret_file(
             config_wizard, "exchange_authorization_code_sync", return_value="refresh"
         ) as exchange,
     ):
-        text.return_value.ask.return_value = "answer"
+        text.return_value.unsafe_ask.return_value = "answer"
         assert config_wizard._run_jira_dc_code_exchange(client_config) == "refresh"
 
     assert exchange.call_args.kwargs["client_secret"] == "file-secret"
@@ -448,7 +448,7 @@ def test_set_client_credential_asks_which_credential_and_how_to_store_it(
     )
     password_answers("pat", "pat")
     with patch.object(config_wizard.questionary, "select") as select:
-        select.return_value.ask.return_value = "JIRA_BEARER_TOKEN"
+        select.return_value.unsafe_ask.return_value = "JIRA_BEARER_TOKEN"
         config_wizard.set_client_credential(jira_config_path, dotenv_path=dotenv_path)
 
     assert select.call_args.kwargs["choices"] == CREDENTIAL_ENV_VARS

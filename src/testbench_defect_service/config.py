@@ -30,8 +30,9 @@ from testbench_defect_service.utils.credentials import CredentialSourceError, re
 class AppConfig(Config):
     """Sanic configuration with uppercase attributes (Sanic requirement)."""
 
-    def __init__(  # noqa: PLR0913, PLR0917
+    def __init__(  # noqa: PLR0913
         self,
+        *args,
         config_path: Path | None = None,
         client_class: str | None = None,
         client_config_path: Path | None = None,
@@ -41,13 +42,13 @@ class AppConfig(Config):
         ssl_cert: Path | None = None,
         ssl_key: Path | None = None,
         ssl_ca_cert: Path | None = None,
-        *args,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
 
         # Sanic-specific settings
         self.FALLBACK_ERROR_FORMAT = "json"
+        self.DEPRECATION_FILTER = "ignore"
 
         # Load and validate config from file
         self.CONFIG_PATH = resolve_config_file_path(config_path)
