@@ -1,14 +1,20 @@
 import re
+import sys
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import click
+import questionary
 import tomli_w
-from pydantic import AliasChoices, BaseModel, ValidationError
+from pydantic import AliasChoices, BaseModel, TypeAdapter, ValidationError
 
 from testbench_defect_service.clients.excel.config import (
     LEGACY_COMPOSITE_KEY_PATTERNS,
+    LEGACY_XLS,
     ExcelDefectClientConfig,
+    normalize_file_type,
 )
 from testbench_defect_service.clients.jira.config import AUTH_OAUTH2_3LO, JiraDefectClientConfig
 from testbench_defect_service.clients.jira.jira_oauth import (
@@ -16,15 +22,17 @@ from testbench_defect_service.clients.jira.jira_oauth import (
     seed_oauth2_refresh_token,
 )
 from testbench_defect_service.models.config import DefectServiceConfig
+from testbench_defect_service.utils import config_wizard
 from testbench_defect_service.utils.auth import create_credentials
 from testbench_defect_service.utils.config import CONFIG_PREFIX
 from testbench_defect_service.utils.config_wizard import (
     merge_with_defaults,
     run_jira_oauth_wizard,
     setup_authentication,
-    store_client_secret_in_env,
+    store_credentials_in_env,
 )
 from testbench_defect_service.utils.dependencies import check_client_dependencies
+from testbench_defect_service.utils.properties import read_properties_entries
 from testbench_defect_service.utils.wizard import SCHEMA_KEYS, get_field_extra, prompt_model_fields
 
 EXCEL_CLIENT_CLASS = "testbench_defect_service.clients.ExcelDefectClient"
@@ -33,9 +41,23 @@ JIRA_CLIENT_CLASS = "testbench_defect_service.clients.JiraDefectClient"
 #: Which legacy wrapper format each file extension stands for.
 LEGACY_SOURCE_TYPES: dict[str, str] = {".conf": "jira", ".properties": "excel"}
 
-# The legacy wrappers were configured per system by an administrator, so a file that says
-# nothing about writing must not convert into a client that writes.
+# The legacy Jira wrapper was configured per system by an administrator, so a `.conf` that
+# says nothing about writing must not convert into a client that writes. The Excel connector
+# always wrote; there the choice is asked for instead (`decide_excel_access`).
 READONLY_ALIASES = ("readonly", "readOnly")
+_FILE_TYPE_ALIASES = ("file_type", "fileType")
+
+XlsMode = Literal["readonly", "convert"]
+XLS_MODES: tuple[XlsMode, ...] = ("readonly", "convert")
+
+_XLS_CONVERSION_WARNING = """\
+Converting replaces each .xls workbook with an .xlsx copy that Microsoft Excel makes:
+  - It needs Windows with Microsoft Excel and the convert extra
+    (pip install testbench-defect-service[convert]).
+  - Macros (VBA) are lost: an .xlsx workbook cannot hold them.
+  - Each .xls file is renamed to .xls.bak. Scripts and sync hooks that open the .xls
+    files have to be changed to the .xlsx files.
+"""
 
 
 class ConfConversionError(Exception):
@@ -106,15 +128,10 @@ _CONF_LINE_FORMAT = _LegacyLineFormat(
     nested_blocks=True,
 )
 
-_PROPERTIES_LINE_FORMAT = _LegacyLineFormat(
-    separator="=",
-    line_example="key=value",
-    comment_prefixes=("#", "!"),
-    strip_quotes=False,
-    other_separator=":",
-    other_description="a Jira .conf file",
-    other_source_type="jira",
-)
+#: Key prefixes only the Jira wrapper's `.conf` uses. A `.properties` file is read with
+#: Java's syntax, which accepts `key: value` too, so the separator does not give a `.conf`
+#: away - its keys do.
+_JIRA_KEY_PREFIXES = ("jira.", "wrapper.")
 
 
 def _wrong_format_hint(line: str, line_format: _LegacyLineFormat) -> str:
@@ -234,10 +251,44 @@ def parse_properties_file(file_path: Path) -> dict[str, Any]:
     """
     Parses a legacy `.properties` file and returns its contents as a dictionary.
 
+    Read exactly as the service reads a `<Project>.properties` - see `utils.properties` - so
+    a migrated value is the one the legacy connector used: escaped backslashes in a Windows
+    path, `\\uXXXX` escapes, continued lines and ISO-8859-1 umlauts all read as Java read them.
+
     Args:
         file_path (Path): The path to the .properties configuration file.
+
+    Raises:
+        ConfConversionError: When the file is missing or unreadable, when it looks like a
+            Jira `.conf` file, or when a key is set twice to different values.
     """
-    return _parse_legacy_file(file_path, _PROPERTIES_LINE_FORMAT)
+    if not file_path.exists():
+        raise ConfConversionError(f"Configuration file not found: {file_path}")
+    try:
+        entries = read_properties_entries(file_path)
+    except OSError as e:
+        raise ConfConversionError(f"Failed to read {file_path.name}: {e}") from e
+
+    config: dict[str, Any] = {}
+    for entry in entries:
+        location = f"{file_path.name} line {entry.line}"
+        if (
+            entry.key.startswith(_JIRA_KEY_PREFIXES)
+            or entry.key == "}"
+            or entry.value.endswith("{")
+        ):
+            raise ConfConversionError(
+                f"{location}: '{entry.key}' belongs to a Jira wrapper configuration, not to an "
+                "Excel .properties file. Migrate it with --type jira."
+            )
+        previous = config.get(entry.key)
+        if previous is not None and previous != entry.value:
+            raise ConfConversionError(
+                f"{location}: '{entry.key}' is set twice, to '{previous}' and "
+                f"'{entry.value}'. Remove one of them before migrating."
+            )
+        config[entry.key] = entry.value
+    return config
 
 
 def auth_field_names() -> set[str]:
@@ -356,7 +407,10 @@ def prompt_jira_auth_config(conf_data: dict[str, Any] | None = None) -> dict[str
     if auth_config is None:
         return None
 
-    finalize_jira_oauth2(auth_config)
+    try:
+        finalize_jira_oauth2(auth_config)
+    except click.Abort:  # the storage prompt for the credentials was cancelled
+        return None
     return auth_config
 
 
@@ -365,8 +419,12 @@ def finalize_jira_oauth2(auth_config: dict[str, Any]) -> None:
 
     For the 3LO flow the refresh token is seeded into the token cache (obtaining one
     through the OAuth wizard when neither the prompt nor the cache provided it), and
-    the OAuth2 client secret is moved into ``.env`` instead of the generated TOML.
+    every Jira credential is moved into ``.env`` instead of the generated TOML - plain
+    text or, on Windows, DPAPI-encrypted, as the wizard asks.
     Mutates *auth_config* in place.
+
+    Raises:
+        click.Abort: When the question how to store the credentials is cancelled.
     """
     if str(auth_config.get(AUTH_TYPE_FIELD) or "").startswith(AUTH_OAUTH2_3LO):
         # The model declares oauth2_refresh_token as exclude=True: it belongs in the
@@ -379,7 +437,10 @@ def finalize_jira_oauth2(auth_config: dict[str, Any]) -> None:
         if isinstance(refresh_token, str) and refresh_token:
             seed_oauth2_refresh_token(refresh_token)
 
-    store_client_secret_in_env(auth_config)
+    # The path is looked up now, as the wizard does, not bound when the function was defined.
+    store_credentials_in_env(
+        auth_config, JiraDefectClientConfig, dotenv_path=config_wizard.DEFAULT_DOTENV_PATH
+    )
 
 
 def _describe_validation_errors(error: ValidationError) -> str:
@@ -492,6 +553,143 @@ def build_client_config(
         ) from e
 
 
+@dataclass(frozen=True)
+class ExcelAccess:
+    """How the converted Excel client may use its files."""
+
+    readonly: bool
+    #: Convert the `.xls` workbooks to `.xlsx` and configure `file_type = ".xlsx"`.
+    convert_xls: bool = False
+
+
+@dataclass(frozen=True)
+class ConvertedConfig:
+    """A converted configuration, and the workbook folder still to convert before it applies."""
+
+    toml: str
+    workbooks_to_convert: Path | None = None
+
+
+def _can_prompt() -> bool:
+    return sys.stdin.isatty()
+
+
+def _legacy_value(properties: dict[str, Any], aliases: tuple[str, ...]) -> Any:
+    return next((properties[alias] for alias in aliases if alias in properties), None)
+
+
+def _legacy_readonly(properties: dict[str, Any]) -> bool | None:
+    raw = _legacy_value(properties, READONLY_ALIASES)
+    if raw is None:
+        return None
+    try:
+        return TypeAdapter(bool).validate_python(raw)
+    except ValidationError as e:
+        raise ConfConversionError(f"readOnly must be true or false, not '{raw}'.") from e
+
+
+def _ask_readonly() -> bool:
+    if not _can_prompt():
+        raise ConfConversionError(
+            "The legacy file does not say whether TestBench may write to the defect files "
+            "(readOnly). Pass --readonly true or --readonly false."
+        )
+    answer = questionary.select(
+        "May TestBench write defects back to the files?",
+        choices=[
+            questionary.Choice("Read and write, as the legacy connector did", False),
+            questionary.Choice("Read-only: TestBench never changes the files", True),
+        ],
+    ).unsafe_ask()
+    if answer is None:
+        raise ConfConversionError("Conversion cancelled")
+    return bool(answer)
+
+
+def _ask_xls_mode() -> XlsMode:
+    if not _can_prompt():
+        raise ConfConversionError(
+            "The legacy configuration uses .xls workbooks, which this service can only read. "
+            "Choose --xls-mode readonly to keep them (TestBench does not write back), or "
+            "--xls-mode convert to convert them to .xlsx and sync both ways."
+        )
+    click.echo("\nThe legacy configuration uses .xls workbooks, which this service can only read.")
+    click.echo(_XLS_CONVERSION_WARNING)
+    answer: XlsMode | None = questionary.select(
+        "How should the .xls workbooks be used?",
+        choices=[
+            questionary.Choice(
+                "Keep them read-only: Excel leads, TestBench does not write back", "readonly"
+            ),
+            questionary.Choice("Convert them to .xlsx now and sync both ways", "convert"),
+        ],
+    ).unsafe_ask()
+    if answer is None:
+        raise ConfConversionError("Conversion cancelled")
+    return answer
+
+
+def decide_excel_access(
+    properties: dict[str, Any],
+    readonly: bool | None = None,
+    xls_mode: XlsMode | None = None,
+) -> ExcelAccess:
+    """Decide whether the converted Excel client writes, and what becomes of `.xls` files.
+
+    The legacy connector always wrote, `.xls` included; this service cannot write `.xls`.
+    Neither may be decided silently, so the answer comes from the command line, then from
+    the legacy file's own `readOnly`, and is asked for only when neither says. Without a
+    terminal to ask on, the conversion stops and names the option to pass.
+
+    Args:
+        properties: The parsed legacy `.properties` file.
+        readonly: `--readonly`, when given.
+        xls_mode: `--xls-mode`, when given. Only consulted for `.xls` workbooks.
+
+    Raises:
+        ConfConversionError: When a needed answer is missing or cancelled, or when the
+            answers contradict each other.
+    """
+    legacy_readonly = _legacy_readonly(properties)
+    file_type = normalize_file_type(_legacy_value(properties, _FILE_TYPE_ALIASES))
+
+    if file_type != LEGACY_XLS:
+        for answer in (readonly, legacy_readonly):
+            if answer is not None:
+                return ExcelAccess(readonly=answer)
+        return ExcelAccess(readonly=_ask_readonly())
+
+    if xls_mode is None:
+        if readonly is True or (readonly is None and legacy_readonly is True):
+            xls_mode = "readonly"
+        else:
+            xls_mode = _ask_xls_mode()
+    elif xls_mode == "convert":
+        click.echo(_XLS_CONVERSION_WARNING)
+
+    if xls_mode == "readonly":
+        if readonly is False:
+            raise ConfConversionError(
+                "--readonly false does not go with --xls-mode readonly: .xls workbooks cannot "
+                "be written. Use --xls-mode convert to sync both ways."
+            )
+        return ExcelAccess(readonly=True)
+
+    converted_readonly = next(
+        (answer for answer in (readonly, legacy_readonly) if answer is not None), False
+    )
+    return ExcelAccess(readonly=converted_readonly, convert_xls=True)
+
+
+def _apply_excel_access(properties: dict[str, Any], access: ExcelAccess) -> dict[str, Any]:
+    dropped = READONLY_ALIASES + (_FILE_TYPE_ALIASES if access.convert_xls else ())
+    applied = {key: value for key, value in properties.items() if key not in dropped}
+    applied["readonly"] = access.readonly
+    if access.convert_xls:
+        applied["file_type"] = ".xlsx"
+    return applied
+
+
 def prompt_service_credentials() -> tuple[str, str] | None:
     """Ask for the service login and derive a fresh password hash and salt from it.
 
@@ -595,7 +793,9 @@ def _absolute(path: str) -> str:
 
 
 def generate_excel_base_toml(
-    properties: dict[str, Any], credentials: tuple[str, str] | None = None
+    properties: dict[str, Any],
+    credentials: tuple[str, str] | None = None,
+    access: ExcelAccess | None = None,
 ) -> str:
     """
     Generates a TOML string for the Excel base configuration.
@@ -604,15 +804,21 @@ def generate_excel_base_toml(
         properties (dict): The parsed legacy `.properties` data, in its own key spelling.
         credentials (tuple | None): The service ``(password_hash, salt)`` to write. When
             omitted, the service login is asked for and the pair is generated from it.
+        access (ExcelAccess | None): Whether the client writes and whether `.xls` workbooks
+            are converted. Decided by `decide_excel_access` when omitted.
 
     Raises:
-        ConfConversionError: When the interactive credentials setup is cancelled, or when the
-            result is not a valid ``ExcelDefectClientConfig``.
+        ConfConversionError: When an interactive step is cancelled, or when the result is not
+            a valid ``ExcelDefectClientConfig``.
     """
+    if access is None:
+        access = decide_excel_access(properties)
     # Validate before asking for a login: an unconvertible file must say so without
     # making the user enter a password first.
     client_config = build_client_config(
-        ExcelDefectClientConfig, properties, "the Excel .properties file"
+        ExcelDefectClientConfig,
+        _apply_excel_access(properties, access),
+        "the Excel .properties file",
     )
     client_config["excel_file_path"] = _absolute(client_config["excel_file_path"])
 
@@ -635,7 +841,12 @@ def detect_source_type(legacy_path: Path) -> str | None:
     return LEGACY_SOURCE_TYPES.get(legacy_path.suffix.lower())
 
 
-def convert_legacy_config(legacy_path: Path, source_type: str | None = None) -> str:
+def convert_legacy_config(
+    legacy_path: Path,
+    source_type: str | None = None,
+    readonly: bool | None = None,
+    xls_mode: XlsMode | None = None,
+) -> ConvertedConfig:
     """Convert a legacy wrapper configuration file into a service TOML document.
 
     Pairs each legacy format with the parser that reads its key spelling and the generator
@@ -645,6 +856,12 @@ def convert_legacy_config(legacy_path: Path, source_type: str | None = None) -> 
         legacy_path (Path): The legacy ``.conf`` or ``.properties`` file to convert.
         source_type (str | None): ``"jira"`` or ``"excel"``. Detected from the file
             extension when omitted.
+        readonly (bool | None): Overrides what the legacy file says about writing.
+        xls_mode (str | None): What becomes of `.xls` workbooks, see `decide_excel_access`.
+
+    Returns:
+        The TOML document, and - when the `.xls` workbooks are to be converted - the folder
+        holding them. The document already says `.xlsx`; it only applies once they are.
 
     Raises:
         ConfConversionError: When the format cannot be detected, when the file cannot be
@@ -654,9 +871,19 @@ def convert_legacy_config(legacy_path: Path, source_type: str | None = None) -> 
     source_type = source_type or detect_source_type(legacy_path)
 
     if source_type == "jira":
-        return generate_jira_base_toml(parse_conf_file(legacy_path))
+        conf_data = parse_conf_file(legacy_path)
+        if readonly is not None:
+            conf_data["wrapper.readonly"] = str(readonly).lower()
+        return ConvertedConfig(generate_jira_base_toml(conf_data))
     if source_type == "excel":
-        return generate_excel_base_toml(parse_properties_file(legacy_path))
+        properties = parse_properties_file(legacy_path)
+        access = decide_excel_access(properties, readonly, xls_mode)
+        toml_text = generate_excel_base_toml(properties, access=access)
+        workbooks = None
+        if access.convert_xls:
+            client_config = tomllib.loads(toml_text)[CONFIG_PREFIX]["client_config"]
+            workbooks = Path(client_config["excel_file_path"])
+        return ConvertedConfig(toml_text, workbooks)
 
     known = ", ".join(sorted(set(LEGACY_SOURCE_TYPES.values())))
     raise ConfConversionError(

@@ -1,22 +1,28 @@
+import tomllib
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
-import tomllib
+from dotenv import get_key
 
 from testbench_defect_service.clients.jira.config import JiraDefectClientConfig
+from testbench_defect_service.utils import config_wizard
 from testbench_defect_service.utils.conf_converter import (
     EXCEL_CLIENT_CLASS,
     JIRA_CLIENT_CLASS,
     ConfConversionError,
+    ExcelAccess,
     auth_field_names,
     conf_defaults,
     convert_legacy_config,
+    decide_excel_access,
     generate_excel_base_toml,
     generate_jira_base_toml,
+    parse_properties_file,
     prompt_jira_auth_config,
 )
+from testbench_defect_service.utils.credentials import credential_fields
 
 _WIZARD = "testbench_defect_service.utils.wizard"
 _CONFIG_WIZARD = "testbench_defect_service.utils.config_wizard"
@@ -27,6 +33,34 @@ _CONVERTER = "testbench_defect_service.utils.conf_converter"
 _CREDENTIALS = ("password-hash", "password-salt")
 
 _SERVER_URL = "https://jira.example.com"
+
+
+@pytest.fixture(autouse=True)
+def _clean_jira_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Storing a credential exports it to the process; restore the environment afterwards."""
+    for var in [*credential_fields(JiraDefectClientConfig).values(), "JIRA_USERNAME"]:
+        for name in (var, f"{var}_FILE", f"{var}_DPAPI"):
+            # setenv first so monkeypatch records the original state and restores it on teardown
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _plain_storage_without_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows the wizard asks how to store credentials; answer "plain text" by default."""
+    monkeypatch.setattr(
+        config_wizard, "choose_credential_storage", lambda: config_wizard.STORAGE_PLAIN
+    )
+
+
+@pytest.fixture(autouse=True)
+def dotenv_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Credentials are moved into .env; keep that file out of the working directory."""
+    path = tmp_path / ".env"
+    monkeypatch.setattr(config_wizard, "DEFAULT_DOTENV_PATH", path)
+    return path
+
+
 _CONF_DATA: dict[str, Any] = {
     "wrapper.name": "JiraWrapper",
     "jira.baseUri": _SERVER_URL,
@@ -41,10 +75,10 @@ def _questionary_mock(
 ) -> MagicMock:
     """Build a questionary stub answering select/text/password prompts in order."""
     questionary = MagicMock()
-    questionary.select.return_value.ask.return_value = select
-    questionary.text.return_value.ask.side_effect = texts or []
-    questionary.password.return_value.ask.side_effect = passwords or []
-    questionary.path.return_value.ask.side_effect = texts or []
+    questionary.select.return_value.unsafe_ask.return_value = select
+    questionary.text.return_value.unsafe_ask.side_effect = texts or []
+    questionary.password.return_value.unsafe_ask.side_effect = passwords or []
+    questionary.path.return_value.unsafe_ask.side_effect = texts or []
     return questionary
 
 
@@ -77,7 +111,7 @@ def test_conf_defaults_translate_legacy_keys_to_field_names() -> None:
 
 
 @pytest.mark.unit
-def test_prompt_asks_for_basic_credentials() -> None:
+def test_prompt_asks_for_basic_credentials(dotenv_path: Path) -> None:
     questionary = _questionary_mock(
         select="basic", texts=[_SERVER_URL, "jira-user"], passwords=["s3cret"]
     )
@@ -85,16 +119,17 @@ def test_prompt_asks_for_basic_credentials() -> None:
     with patch(f"{_WIZARD}.questionary", questionary):
         auth_config = prompt_jira_auth_config(_CONF_DATA)
 
+    # The password is moved into .env, so it cannot end up in the generated TOML.
     assert auth_config == {
         "server_url": _SERVER_URL,
         "auth_type": "basic",
         "username": "jira-user",
-        "password": "s3cret",
     }
+    assert get_key(str(dotenv_path), "JIRA_PASSWORD") == "s3cret"
 
 
 @pytest.mark.unit
-def test_prompt_asks_only_for_the_token_on_token_auth() -> None:
+def test_prompt_asks_only_for_the_token_on_token_auth(dotenv_path: Path) -> None:
     questionary = _questionary_mock(select="token", texts=[_SERVER_URL], passwords=["pat-123"])
 
     with patch(f"{_WIZARD}.questionary", questionary):
@@ -103,8 +138,8 @@ def test_prompt_asks_only_for_the_token_on_token_auth() -> None:
     assert auth_config == {
         "server_url": _SERVER_URL,
         "auth_type": "token",
-        "token": "pat-123",
     }
+    assert get_key(str(dotenv_path), "JIRA_BEARER_TOKEN") == "pat-123"
 
 
 @pytest.mark.unit
@@ -157,7 +192,7 @@ def test_prompt_returns_none_when_the_jira_extra_is_missing() -> None:
 def test_prompt_moves_the_oauth2_client_secret_out_of_the_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Recorded so monkeypatch restores it after store_client_secret_in_env exports it.
+    # Recorded so monkeypatch restores it after store_credentials_in_env exports it.
     monkeypatch.setenv("JIRA_OAUTH2_CLIENT_SECRET", "")
     questionary = _questionary_mock(
         select="oauth2 2LO (service account)",
@@ -224,7 +259,7 @@ def test_prompt_falls_back_to_the_oauth_wizard_without_a_refresh_token(
 
 
 @pytest.mark.unit
-def test_generate_writes_the_collected_auth_fields() -> None:
+def test_generate_writes_the_collected_auth_fields(dotenv_path: Path) -> None:
     questionary = _questionary_mock(
         select="basic", texts=[_SERVER_URL, "jira-user"], passwords=["s3cret"]
     )
@@ -235,8 +270,10 @@ def test_generate_writes_the_collected_auth_fields() -> None:
     client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
     assert client_config["auth_type"] == "basic"
     assert client_config["username"] == "jira-user"
-    assert client_config["password"] == "s3cret"
     assert client_config["server_url"] == _SERVER_URL
+    # Credentials never go into the generated TOML, only into .env.
+    assert "password" not in client_config
+    assert get_key(str(dotenv_path), "JIRA_PASSWORD") == "s3cret"
 
 
 @pytest.mark.unit
@@ -249,7 +286,8 @@ def test_generate_does_not_prompt_when_auth_config_is_passed() -> None:
     prompt.assert_not_called()
     client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
     assert client_config["auth_type"] == "token"
-    assert client_config["token"] == "pat-123"
+    # A credential is never written into the TOML; whoever passes it stores it in .env.
+    assert "token" not in client_config
     assert client_config["server_url"] == _SERVER_URL
 
 
@@ -258,6 +296,7 @@ _EXCEL_PROPERTIES: dict[str, str] = {
     "excelFilePath": r"C:\defects",
     "worksheetName": "defect",
     "fileType": ".xls",
+    "readOnly": "true",
     "simpleDateFormat": "dd.MM.yyyy",
     "defects.header.line": "2",
     "defects.data.startingLine": "12",
@@ -288,9 +327,9 @@ _EXCEL_PROPERTIES: dict[str, str] = {
 }
 
 
-def _excel_client_config(**overrides: Any) -> dict[str, Any]:
+def _excel_client_config(access: ExcelAccess | None = None, /, **overrides: Any) -> dict[str, Any]:
     properties = {**_EXCEL_PROPERTIES, **overrides}
-    toml_text = generate_excel_base_toml(properties, _CREDENTIALS)
+    toml_text = generate_excel_base_toml(properties, _CREDENTIALS, access)
     return dict(tomllib.loads(toml_text)["testbench-defect-service"]["client_config"])
 
 
@@ -336,7 +375,8 @@ class TestGenerateExcelBaseToml:
         by_name = {field["name"]: field for field in client_config["control_fields"]}
         assert by_name["status"]["values"] == ["New", "InProgress", "Done"]
         assert by_name["status"]["transitions"] == [{"from_state": "New", "to_state": "InProgress"}]
-        assert by_name["classification"]["column_number"] == 6
+        # The name TestBench was set up with is carried over as it is.
+        assert by_name["class"]["column_number"] == 6
 
     def test_user_defined_attributes_keep_their_value_type(self) -> None:
         client_config = _excel_client_config()
@@ -355,16 +395,9 @@ class TestGenerateExcelBaseToml:
     def test_unset_options_fall_back_to_the_model_defaults(self) -> None:
         client_config = _excel_client_config()
 
-        assert client_config["attributes"] == ["title", "status", "isOpen"]
+        assert client_config["attributes"] == ["title", "status"]
         assert client_config["buffer_max_age_minutes"] == 1440.0
         assert client_config["buffer_cleanup_interval_minutes"] == 1.0
-
-    def test_a_conversion_defaults_to_readonly(self) -> None:
-        """A legacy file that never says otherwise must not become a writing client."""
-        assert _excel_client_config()["readonly"] is True
-
-    def test_an_explicit_legacy_readonly_flag_wins(self) -> None:
-        assert _excel_client_config(readonly="false")["readonly"] is False
 
     def test_the_service_section_comes_from_the_service_model(self) -> None:
         toml_text = generate_excel_base_toml(_EXCEL_PROPERTIES, _CREDENTIALS)
@@ -512,7 +545,7 @@ class TestConvertLegacyConfig:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=self._AUTH),
         ):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
 
         service_config = tomllib.loads(toml_text)["testbench-defect-service"]
         assert service_config["client_class"] == JIRA_CLIENT_CLASS
@@ -524,7 +557,7 @@ class TestConvertLegacyConfig:
         legacy_path.write_text(_LEGACY_PROPERTIES_TEXT, encoding="utf-8")
 
         with patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
 
         service_config = tomllib.loads(toml_text)["testbench-defect-service"]
         assert service_config["client_class"] == EXCEL_CLIENT_CLASS
@@ -537,7 +570,7 @@ class TestConvertLegacyConfig:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=self._AUTH),
         ):
-            toml_text = convert_legacy_config(legacy_path, source_type="jira")
+            toml_text = convert_legacy_config(legacy_path, source_type="jira").toml
 
         assert tomllib.loads(toml_text)["testbench-defect-service"]["client_class"] == (
             JIRA_CLIENT_CLASS
@@ -615,7 +648,7 @@ class TestUnusableLegacyFilesAreRejected:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=self._AUTH),
         ):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
 
         client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
         assert client_config["server_url"] == _SERVER_URL
@@ -761,7 +794,7 @@ class TestProjectQueriesBecomeItbProjects:
             patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
             patch(f"{_CONVERTER}.prompt_jira_auth_config", return_value=dict(self._AUTH)),
         ):
-            toml_text = convert_legacy_config(legacy_path)
+            toml_text = convert_legacy_config(legacy_path).toml
         return dict(tomllib.loads(toml_text)["testbench-defect-service"]["client_config"])
 
     def test_each_entry_becomes_an_itb_project_with_its_query(self, tmp_path) -> None:
@@ -845,3 +878,220 @@ class TestProjectQueriesBecomeItbProjects:
             self._convert(tmp_path, "}\n")
 
     _AUTH: ClassVar[dict[str, Any]] = {"auth_type": "token", "token": "pat-123"}
+
+
+@pytest.mark.unit
+class TestLegacyExcelConnectorParity:
+    """Settings of the DMProxy Excel connector that used to be lost on the way."""
+
+    def test_the_trailing_space_of_the_id_prefix_survives_the_parser(self, tmp_path) -> None:
+        """The connector built ids as prefix plus number. Trimmed to `Bug`, the defect after
+        `Bug 0117` would be created as `Bug0118`."""
+        legacy_path = tmp_path / "ExcelWrapper.properties"
+        legacy_path.write_text("defect.id.prefix=Bug \nworksheetName = defect \n", encoding="utf-8")
+
+        parsed = parse_properties_file(legacy_path)
+
+        assert parsed["defect.id.prefix"] == "Bug "
+        assert parsed["worksheetName"] == "defect"
+
+    def test_sync_commands_are_carried_over_and_not_reported(self, capsys) -> None:
+        command = r'"C:\hooks\export.bat" "%1"'
+
+        client_config = _excel_client_config(
+            **{"presync.manual.command": command, "status.controlfield.name": "status"}
+        )
+
+        assert client_config["commands"]["presync"]["manual"] == command
+        assert "not carried over" not in capsys.readouterr().out
+
+    def test_the_original_sample_file_converts_without_a_lost_setting(self, capsys) -> None:
+        """The keys of the `ExcelWrapper.properties` the connector shipped."""
+        properties = {
+            **_EXCEL_PROPERTIES,
+            "controlFields": "status,priority,class",
+            "status.value": "New,InProgress,Test,Flop,Rejected,Done",
+            "priority.columnNo": "5",
+            "priority.value": "Patch,Update",
+            "status.controlfield.name": "status",
+            "New.transition.number": "2",
+            "New.transition1": "New-InProgress",
+            "New.transition2": "New-Rejected",
+            "InProgress.transition.number": "1",
+            "InProgress.transition1": "InProgress-Test",
+            "udf.attr.number": "2",
+            "udf.attr2.name": "attributes",
+            "udf.attr2.column": "10",
+            "udf.attr2.type": "0",
+            "systemVersion": "1.0",
+        }
+
+        toml_text = generate_excel_base_toml(properties, _CREDENTIALS)
+
+        output = capsys.readouterr().out
+        client_config = tomllib.loads(toml_text)["testbench-defect-service"]["client_config"]
+        by_name = {field["name"]: field for field in client_config["control_fields"]}
+        assert list(by_name) == ["status", "priority", "class"]
+        assert by_name["status"]["transitions"] == [
+            {"from_state": "InProgress", "to_state": "Test"},
+            {"from_state": "New", "to_state": "InProgress"},
+            {"from_state": "New", "to_state": "Rejected"},
+        ]
+        assert client_config["lastedit_column_no"] == 7
+        assert client_config["id_prefix"] == "Bug "
+        assert client_config["system_version"] == "1.0"
+        assert "NOT carried over" not in output
+
+
+def _answer_select(answer: Any):
+    """Let `migrate` find a terminal and answer its one questionary.select with *answer*."""
+    select = MagicMock()
+    select.return_value.unsafe_ask.return_value = answer
+    return (
+        patch(f"{_CONVERTER}._can_prompt", return_value=True),
+        patch(f"{_CONVERTER}.questionary.select", select),
+    )
+
+
+_CSV_PROPERTIES = {"excelFilePath": r"C:\defects", "fileType": ".csv"}
+_XLS_PROPERTIES = {"excelFilePath": r"C:\defects", "fileType": "xls"}
+
+
+@pytest.mark.unit
+class TestTheExcelAccessIsDecidedNotDefaulted:
+    """The legacy connector always wrote. Whether the converted client does - and what becomes
+    of .xls workbooks, which this service can only read - is never decided silently."""
+
+    def test_readonly_from_the_command_line_wins_over_the_legacy_file(self) -> None:
+        properties = {**_CSV_PROPERTIES, "readOnly": "true"}
+
+        assert decide_excel_access(properties, readonly=False) == ExcelAccess(readonly=False)
+
+    def test_the_legacy_files_own_readonly_is_used(self) -> None:
+        properties = {**_CSV_PROPERTIES, "readOnly": "false"}
+
+        assert decide_excel_access(properties) == ExcelAccess(readonly=False)
+
+    def test_an_unreadable_legacy_readonly_is_rejected(self) -> None:
+        with pytest.raises(ConfConversionError, match="maybe"):
+            decide_excel_access({**_CSV_PROPERTIES, "readOnly": "maybe"})
+
+    def test_without_an_answer_and_without_a_terminal_the_option_is_named(self) -> None:
+        with (
+            patch(f"{_CONVERTER}._can_prompt", return_value=False),
+            pytest.raises(ConfConversionError, match="--readonly true or --readonly false"),
+        ):
+            decide_excel_access(_CSV_PROPERTIES)
+
+    @pytest.mark.parametrize("answer", [True, False])
+    def test_without_an_answer_it_is_asked_for(self, answer: bool) -> None:
+        can_prompt, select = _answer_select(answer)
+        with can_prompt, select:
+            assert decide_excel_access(_CSV_PROPERTIES) == ExcelAccess(readonly=answer)
+
+    def test_a_cancelled_question_cancels_the_conversion(self) -> None:
+        can_prompt, select = _answer_select(None)
+        with can_prompt, select, pytest.raises(ConfConversionError, match="cancelled"):
+            decide_excel_access(_CSV_PROPERTIES)
+
+    def test_xls_that_the_legacy_file_marks_readonly_stays_readonly(self) -> None:
+        properties = {**_XLS_PROPERTIES, "readOnly": "true"}
+
+        assert decide_excel_access(properties) == ExcelAccess(readonly=True)
+
+    def test_xls_with_readonly_from_the_command_line_stays_readonly(self) -> None:
+        assert decide_excel_access(_XLS_PROPERTIES, readonly=True) == ExcelAccess(readonly=True)
+
+    @pytest.mark.parametrize("legacy_readonly", [None, "false"])
+    def test_xls_without_a_mode_and_without_a_terminal_names_the_option(
+        self, legacy_readonly: str | None
+    ) -> None:
+        """`readOnly=false` was the legacy connector writing .xls - not possible any more."""
+        properties = dict(_XLS_PROPERTIES)
+        if legacy_readonly is not None:
+            properties["readOnly"] = legacy_readonly
+        with (
+            patch(f"{_CONVERTER}._can_prompt", return_value=False),
+            pytest.raises(ConfConversionError, match="--xls-mode convert"),
+        ):
+            decide_excel_access(properties)
+
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            ("readonly", ExcelAccess(readonly=True)),
+            ("convert", ExcelAccess(readonly=False, convert_xls=True)),
+        ],
+    )
+    def test_xls_without_a_mode_is_asked_for(self, answer: str, expected: ExcelAccess) -> None:
+        can_prompt, select = _answer_select(answer)
+        with can_prompt, select:
+            assert decide_excel_access(_XLS_PROPERTIES) == expected
+
+    def test_xls_readonly_mode_cannot_be_combined_with_writing(self) -> None:
+        with pytest.raises(ConfConversionError, match="cannot be written"):
+            decide_excel_access(_XLS_PROPERTIES, readonly=False, xls_mode="readonly")
+
+    def test_converting_syncs_both_ways_unless_told_otherwise(self, capsys) -> None:
+        assert decide_excel_access(_XLS_PROPERTIES, xls_mode="convert") == ExcelAccess(
+            readonly=False, convert_xls=True
+        )
+        assert decide_excel_access(_XLS_PROPERTIES, readonly=True, xls_mode="convert") == (
+            ExcelAccess(readonly=True, convert_xls=True)
+        )
+        # The warning is shown even when the choice came from the command line.
+        assert "Macros" in capsys.readouterr().out
+
+    def test_a_converted_configuration_reads_xlsx_and_writes(self) -> None:
+        client_config = _excel_client_config(ExcelAccess(readonly=False, convert_xls=True))
+
+        assert client_config["file_type"] == ".xlsx"
+        assert client_config["readonly"] is False
+
+    def test_readonly_xls_converts_into_a_valid_configuration(self) -> None:
+        client_config = _excel_client_config(ExcelAccess(readonly=True), readOnly="false")
+
+        assert client_config["file_type"] == ".xls"
+        assert client_config["readonly"] is True
+
+    def test_convert_legacy_config_names_the_folder_still_to_convert(self, tmp_path) -> None:
+        legacy_path = tmp_path / "genericexcel.properties"
+        legacy_path.write_text(
+            f"excelFilePath={(tmp_path / 'defects').as_posix()}\nfileType=.xls\n", "utf-8"
+        )
+
+        with patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS):
+            converted = convert_legacy_config(legacy_path, xls_mode="convert")
+
+        assert converted.workbooks_to_convert == (tmp_path / "defects").resolve()
+
+    def test_a_readonly_conversion_converts_no_workbooks(self, tmp_path) -> None:
+        legacy_path = tmp_path / "genericexcel.properties"
+        legacy_path.write_text("excelFilePath=defects\nfileType=.xls\n", "utf-8")
+
+        with patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS):
+            converted = convert_legacy_config(legacy_path, xls_mode="readonly")
+
+        assert converted.workbooks_to_convert is None
+
+    def test_readonly_from_the_command_line_applies_to_jira_too(self, tmp_path) -> None:
+        legacy_path = _write_legacy_conf(tmp_path)
+
+        with (
+            patch(f"{_CONVERTER}.prompt_service_credentials", return_value=_CREDENTIALS),
+            patch(
+                f"{_CONVERTER}.prompt_jira_auth_config",
+                return_value={"auth_type": "token", "token": "t"},
+            ),
+        ):
+            converted = convert_legacy_config(legacy_path, readonly=False)
+
+        client_config = tomllib.loads(converted.toml)["testbench-defect-service"]["client_config"]
+        assert client_config["readonly"] is False
+
+
+@pytest.mark.unit
+def test_a_control_field_without_a_column_stops_the_migration() -> None:
+    """It used to vanish from the converted configuration without a word."""
+    with pytest.raises(ConfConversionError, match=r"priority\.columnNo"):
+        _excel_client_config(controlFields="status,class,priority")

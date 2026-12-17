@@ -8,6 +8,7 @@ from pydantic.fields import Field
 from testbench_defect_service.clients.jira.jira_oauth import (
     has_cached_refresh_token,
 )
+from testbench_defect_service.models.config import PhaseCommands
 
 # Canonical auth_type values for the two OAuth 2.0 flows. The descriptive
 # long forms below are accepted aliases; flow checks match by prefix so both
@@ -21,17 +22,6 @@ AUTH_OAUTH2_3LO_VALUES = (AUTH_OAUTH2_3LO, "oauth2 3LO (user account)")
 def is_oauth2(auth_type: str) -> bool:
     """Return whether *auth_type* is one of the OAuth 2.0 flows (2LO or 3LO)."""
     return auth_type.startswith((AUTH_OAUTH2_2LO, AUTH_OAUTH2_3LO))
-
-
-class SyncCommandConfig(BaseModel):
-    scheduled: str | None = Field(default=None, description="Scheduled command")
-    manual: str | None = Field(default=None, description="Manual command")
-    partial: str | None = Field(default=None, description="Partial command")
-
-
-class PhaseCommands(BaseModel):
-    presync: SyncCommandConfig | None = Field(default=None, description="Pre-sync commands")
-    postsync: SyncCommandConfig | None = Field(default=None, description="Post-sync commands")
 
 
 class JiraITBProjectConfig(BaseModel):
@@ -380,7 +370,8 @@ class JiraDefectClientConfig(BaseModel):
         self.password = self.password or os.getenv("JIRA_PASSWORD")
         if not self.password:
             raise ValueError(
-                "Jira password must be provided for basic auth (via config or JIRA_PASSWORD env)"
+                "Jira password must be provided for basic auth "
+                "(set JIRA_PASSWORD or JIRA_PASSWORD_FILE)"
             )
 
     def _validate_token_auth(self) -> None:
@@ -388,7 +379,7 @@ class JiraDefectClientConfig(BaseModel):
         if not self.token:
             raise ValueError(
                 "Jira Personal Access Token must be provided for token auth "
-                "(via config or JIRA_BEARER_TOKEN env)"
+                "(set JIRA_BEARER_TOKEN or JIRA_BEARER_TOKEN_FILE)"
             )
 
     def _validate_oauth1(self) -> None:
@@ -412,12 +403,12 @@ class JiraDefectClientConfig(BaseModel):
         if not self.oauth1_access_token:
             raise ValueError(
                 "Jira Access Token must be provided for OAuth1 "
-                "(via config or JIRA_OAUTH1_ACCESS_TOKEN env)"
+                "(set JIRA_OAUTH1_ACCESS_TOKEN or JIRA_OAUTH1_ACCESS_TOKEN_FILE)"
             )
         if not self.oauth1_access_token_secret:
             raise ValueError(
                 "Jira Access Token Secret must be provided for OAuth1 "
-                "(via config or JIRA_OAUTH1_ACCESS_TOKEN_SECRET env)"
+                "(set JIRA_OAUTH1_ACCESS_TOKEN_SECRET or JIRA_OAUTH1_ACCESS_TOKEN_SECRET_FILE)"
             )
         if not self.oauth1_consumer_key:
             raise ValueError(
@@ -427,8 +418,8 @@ class JiraDefectClientConfig(BaseModel):
         if not self.oauth1_key_cert:
             raise ValueError(
                 "Jira Private Key must be provided for OAuth1 "
-                "(via oauth1_key_cert_path / JIRA_OAUTH1_KEY_CERT_PATH "
-                "or oauth1_key_cert / JIRA_OAUTH1_KEY_CERT env)"
+                "(via oauth1_key_cert_path / JIRA_OAUTH1_KEY_CERT_PATH, "
+                "or set JIRA_OAUTH1_KEY_CERT or JIRA_OAUTH1_KEY_CERT_FILE)"
             )
 
     def _resolve_oauth2_client_credentials(self) -> None:
@@ -440,8 +431,8 @@ class JiraDefectClientConfig(BaseModel):
         if not self.oauth2_client_id or not self.oauth2_client_secret:
             raise ValueError(
                 "Jira OAuth2 client credentials must be provided "
-                "(via oauth2_client_id/oauth2_client_secret or JIRA_OAUTH2_CLIENT_ID/"
-                "JIRA_OAUTH2_CLIENT_SECRET)"
+                "(client ID via oauth2_client_id or JIRA_OAUTH2_CLIENT_ID; "
+                "client secret: set JIRA_OAUTH2_CLIENT_SECRET or JIRA_OAUTH2_CLIENT_SECRET_FILE)"
             )
 
     def _validate_oauth2_2lo(self) -> None:

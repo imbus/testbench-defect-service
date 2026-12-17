@@ -33,7 +33,7 @@ DEFAULT_SPEC = REPO_ROOT / "testbench-defect-service.spec"
 DIST_DIR = REPO_ROOT / "dist"
 BUILD_DIR = REPO_ROOT / "build"
 
-MIN_PYTHON = (3, 10)
+MIN_PYTHON = (3, 11)
 
 
 def _check_python_version() -> None:
@@ -90,11 +90,15 @@ def _ensure_pyinstaller() -> None:
 
 def _install_package_editable() -> None:
     """
-    Install the package in editable mode with the reader extras so that
+    Install the package in editable mode with the client extras so that
     PyInstaller's collect_data_files() can locate the package data files
-    (openapi.yaml, static/, readers/jsonl/schemas/, …).
+    (openapi.yaml, static/, readers/jsonl/schemas/, …) and the optional
+    Jira and Excel client dependencies get bundled into the binary.
+
+    The ``convert`` extra (pywin32, for ``migrate workbook``) carries a
+    ``sys_platform == 'win32'`` marker, so it is a no-op on other platforms.
     """
-    print("Installing package in editable mode with reader extras …")
+    print("Installing package in editable mode with client extras …")
     _run(
         [
             sys.executable,
@@ -103,7 +107,7 @@ def _install_package_editable() -> None:
             "install",
             "--quiet",
             "-e",
-            ".[jira]",
+            ".[jira,excel,convert]",
         ],
         cwd=REPO_ROOT,
     )

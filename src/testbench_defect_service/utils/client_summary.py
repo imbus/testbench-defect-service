@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from testbench_defect_service.clients.excel.config import ExcelDefectClientConfig, access_label
 from testbench_defect_service.clients.jira.config import JiraDefectClientConfig
 from testbench_defect_service.clients.jsonl.config import JsonlDefectClientConfig
 from testbench_defect_service.config import AppConfig
@@ -20,12 +21,19 @@ def _jsonl_source(client_config: JsonlDefectClientConfig) -> str:
     return Path(client_config.defects_path).as_posix()
 
 
+def _excel_source(client_config: ExcelDefectClientConfig) -> str:
+    source = Path(client_config.excel_file_path).as_posix()
+    label = access_label(client_config.file_type, client_config.readonly)
+    return f"{source} [{label}]" if label else source
+
+
 def _jira_source(client_config: JiraDefectClientConfig) -> str:
     return f"{client_config.server_url} ({client_config.auth_type})"
 
 
 _CLIENTS: tuple[tuple[type[BaseModel], str, Callable[[Any], str]], ...] = (
     (JsonlDefectClientConfig, "JSONL", _jsonl_source),
+    (ExcelDefectClientConfig, "Excel", _excel_source),
     (JiraDefectClientConfig, "Jira", _jira_source),
 )
 

@@ -1,5 +1,7 @@
 """Tests for the CLI commands that are not covered by the wizard tests."""
 
+import os
+import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,7 +57,7 @@ def cancelled_auth():
 def answer_confirm(value: bool):
     """Patch the wizard's confirmation prompt to answer *value*."""
     return patch.object(
-        config_wizard.questionary, "confirm", return_value=SimpleNamespace(ask=lambda: value)
+        config_wizard.questionary, "confirm", return_value=SimpleNamespace(unsafe_ask=lambda: value)
     )
 
 
@@ -410,3 +412,267 @@ def test_migrate_workbook_names_the_workbook_when_given_a_single_file(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "converted: baseline.xls -> baseline.xlsx" in result.output
+
+
+# ---------------------------------------------------------------------------
+# .xls is read-only: migrate makes that a decision, migrate workbook finishes the switch
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def legacy_xls_setup(tmp_path):
+    """A legacy Excel connector configuration for a folder of .xls projects."""
+    data = tmp_path / "defects"
+    make_legacy_workbook(data / "alpha", "alpha.xls")
+    (data / "alpha" / "alpha.properties").write_text(
+        "# project file\nfileType=.xls\n", encoding="utf-8"
+    )
+    legacy_path = tmp_path / "genericexcel.properties"
+    legacy_path.write_text(f"excelFilePath={data.as_posix()}\nfileType=.xls\n", encoding="utf-8")
+    return SimpleNamespace(legacy=legacy_path, data=data, config=tmp_path / "config.toml")
+
+
+@pytest.fixture
+def service_login():
+    with patch.object(conf_converter, "prompt_service_credentials", return_value=_CREDENTIALS):
+        yield
+
+
+def _client_config(config_path):
+    return tomllib.loads(config_path.read_text("utf-8"))["testbench-defect-service"][
+        "client_config"
+    ]
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_without_a_terminal_requires_the_xls_mode(legacy_xls_setup, service_login):
+    result = run_migrate(legacy_xls_setup.legacy, legacy_xls_setup.config)
+
+    assert result.exit_code != 0
+    assert "--xls-mode" in result.output
+    assert not legacy_xls_setup.config.exists()
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_kept_readonly_writes_a_readonly_configuration(
+    legacy_xls_setup, service_login
+):
+    result = run_migrate(legacy_xls_setup.legacy, legacy_xls_setup.config, "--xls-mode", "readonly")
+
+    assert result.exit_code == 0, result.output
+    client_config = _client_config(legacy_xls_setup.config)
+    assert client_config["file_type"] == ".xls"
+    assert client_config["readonly"] is True
+    assert (legacy_xls_setup.data / "alpha" / "alpha.xls").exists()
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_converted_switches_everything_to_xlsx(legacy_xls_setup, service_login):
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate(
+            legacy_xls_setup.legacy, legacy_xls_setup.config, "--xls-mode", "convert"
+        )
+
+    assert result.exit_code == 0, result.output
+    client_config = _client_config(legacy_xls_setup.config)
+    assert client_config["file_type"] == ".xlsx"
+    assert client_config["readonly"] is False
+    project = legacy_xls_setup.data / "alpha"
+    assert (project / "alpha.xlsx").exists()
+    assert not (project / "alpha.xls").exists()
+    assert (project / "alpha.xls.bak").exists()
+    # The project's own file would otherwise switch it back to the .xls it no longer has.
+    assert (project / "alpha.properties").read_text("utf-8") == "# project file\nfileType=.xlsx\n"
+    assert "Still to do" in result.output
+    assert "sync hooks" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_of_xls_writes_nothing_when_a_workbook_fails(legacy_xls_setup, service_login):
+    legacy_xls_setup.config.write_text(_PREVIOUS_CONFIG, encoding="utf-8")
+
+    with fake_excel(_RecordingExcel(unopenable={"alpha.xls"})):
+        result = run_migrate(
+            legacy_xls_setup.legacy, legacy_xls_setup.config, "--xls-mode", "convert"
+        )
+
+    assert result.exit_code != 0
+    assert legacy_xls_setup.config.read_text("utf-8") == _PREVIOUS_CONFIG
+    assert (legacy_xls_setup.data / "alpha" / "alpha.xls").exists()
+    assert "fileType=.xls" in (legacy_xls_setup.data / "alpha" / "alpha.properties").read_text(
+        "utf-8"
+    )
+
+
+@pytest.mark.unit
+def test_migrate_takes_readonly_from_the_command_line(tmp_path, service_login):
+    legacy_path = tmp_path / "genericexcel.properties"
+    legacy_path.write_text(f"excelFilePath={tmp_path.as_posix()}\nfileType=.csv\n", "utf-8")
+    config_path = tmp_path / "config.toml"
+
+    result = run_migrate(legacy_path, config_path, "--readonly", "false")
+
+    assert result.exit_code == 0, result.output
+    assert _client_config(config_path)["readonly"] is False
+
+
+@pytest.mark.unit
+def test_migrate_of_a_file_that_does_not_say_requires_readonly(tmp_path, service_login):
+    legacy_path = tmp_path / "genericexcel.properties"
+    legacy_path.write_text(f"excelFilePath={tmp_path.as_posix()}\nfileType=.csv\n", "utf-8")
+
+    result = run_migrate(legacy_path, tmp_path / "config.toml")
+
+    assert result.exit_code != 0
+    assert "--readonly true or --readonly false" in result.output
+
+
+_SERVICE_CONFIG = """# service configuration
+[testbench-defect-service.client_config]
+excel_file_path = "defects"
+file_type = ".xls"  # legacy workbooks
+readonly = true
+
+[testbench-defect-service.client_config.projects.beta]
+file_type = '.xls'
+"""
+
+
+@pytest.mark.unit
+def test_migrate_workbook_with_config_switches_the_file_type_in_place(tmp_path):
+    data = tmp_path / "defects"
+    make_legacy_workbook(data / "alpha", "alpha.xls")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(_SERVICE_CONFIG, encoding="utf-8")
+
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate_workbook(data, "--config", str(config_path))
+
+    assert result.exit_code == 0, result.output
+    # Only the file_type lines change - comments and layout are the user's.
+    assert config_path.read_text("utf-8") == _SERVICE_CONFIG.replace('".xls"', '".xlsx"').replace(
+        "'.xls'", "'.xlsx'"
+    )
+    assert (data / "alpha" / "alpha.xls.bak").exists()
+    assert not (data / "alpha" / "alpha.xls").exists()
+    assert "still sets readonly = true" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_workbook_without_config_leaves_the_workbooks_and_says_what_is_left(tmp_path):
+    source = make_legacy_workbook(tmp_path, "alpha.xls")
+
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate_workbook(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert source.exists()
+    assert 'file_type = ".xlsx"' in result.output
+    assert "--config" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_workbook_changes_no_config_when_a_workbook_fails(tmp_path):
+    make_legacy_workbook(tmp_path / "defects", "good.xls")
+    make_legacy_workbook(tmp_path / "defects", "broken.xls")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(_SERVICE_CONFIG, encoding="utf-8")
+
+    with fake_excel(_RecordingExcel(unopenable={"broken.xls"})):
+        result = run_migrate_workbook(tmp_path / "defects", "--config", str(config_path))
+
+    assert result.exit_code != 0
+    assert config_path.read_text("utf-8") == _SERVICE_CONFIG
+    assert (tmp_path / "defects" / "good.xls").exists()
+    assert "not switched" in result.output
+
+
+@pytest.mark.unit
+def test_migrate_workbook_reports_a_config_without_an_xls_file_type(tmp_path):
+    make_legacy_workbook(tmp_path / "defects", "alpha.xls")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('file_type = ".csv"\n', encoding="utf-8")
+
+    with fake_excel(_RecordingExcel()):
+        result = run_migrate_workbook(tmp_path / "defects", "--config", str(config_path))
+
+    assert result.exit_code == 0, result.output
+    assert "sets no file_type of .xls" in result.output
+
+
+@pytest.mark.unit
+def test_cli_loads_dotenv_from_the_working_directory(tmp_path, monkeypatch):
+    """The wizard writes ./.env, so the CLI must read ./.env, not one next to the package."""
+    # setenv first so monkeypatch records the original state and restores it on teardown
+    monkeypatch.setenv("PROBE_DOTENV_VAR", "")
+    monkeypatch.delenv("PROBE_DOTENV_VAR")
+    (tmp_path / ".env").write_text("PROBE_DOTENV_VAR=found\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    # The group callback runs before the subcommand's eager --help exits.
+    result = CliRunner().invoke(cli_module.cli, ["init", "--help"])
+
+    assert result.exit_code == 0
+    assert os.environ["PROBE_DOTENV_VAR"] == "found"
+
+
+@pytest.mark.unit
+def test_cli_falls_back_to_package_dotenv_lookup_when_cwd_has_none(tmp_path, monkeypatch):
+    """Without a .env in the working directory, the previous package-upward lookup is used."""
+    # setenv first so monkeypatch records the original state and restores it on teardown
+    monkeypatch.setenv("PROBE_DOTENV_VAR", "")
+    monkeypatch.delenv("PROBE_DOTENV_VAR")
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    fallback = tmp_path / "install" / ".env"
+    fallback.parent.mkdir()
+    fallback.write_text("PROBE_DOTENV_VAR=fallback\n", encoding="utf-8")
+    monkeypatch.chdir(workdir)
+
+    def fake_find_dotenv(*, usecwd: bool = False) -> str:
+        return "" if usecwd else str(fallback)
+
+    monkeypatch.setattr(cli_module, "find_dotenv", fake_find_dotenv)
+
+    result = CliRunner().invoke(cli_module.cli, ["init", "--help"])
+
+    assert result.exit_code == 0
+    assert os.environ["PROBE_DOTENV_VAR"] == "fallback"
+
+
+@pytest.mark.unit
+def test_start_configures_logging_before_building_app_config(tmp_path):
+    """Credential warnings logged while AppConfig is built must use the configured handlers."""
+    calls = []
+    logging_config = object()
+
+    def build_app_config(**_kwargs):
+        calls.append("app_config")
+        raise SystemExit(1)  # stop before the server is started
+
+    with (
+        patch.object(cli_module, "resolve_config_file_path", return_value=tmp_path / "c.toml"),
+        patch.object(
+            cli_module, "load_service_config", return_value=SimpleNamespace(logging=logging_config)
+        ),
+        patch.object(
+            cli_module, "setup_logging", side_effect=lambda *_a, **_kw: calls.append("logging")
+        ) as setup_logging,
+        patch.object(cli_module, "AppConfig", side_effect=build_app_config),
+    ):
+        CliRunner().invoke(cli_module.start, ["--dev"])
+
+    assert calls == ["logging", "app_config"]
+    setup_logging.assert_called_once_with(logging_config, debug=True)
+
+
+@pytest.mark.unit
+def test_ctrl_c_anywhere_in_the_wizard_ends_configure(tmp_path):
+    """One Ctrl+C ends the whole wizard, not just the prompt it lands on."""
+    with patch.object(cli_module, "configure_client_only", side_effect=KeyboardInterrupt):
+        result = CliRunner().invoke(
+            cli_module.configure, ["--path", str(tmp_path / "config.toml"), "--client-only"]
+        )
+
+    assert result.exit_code == 130
+    assert "Configuration cancelled." in result.output

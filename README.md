@@ -19,7 +19,7 @@ A lightweight REST API service for [imbus TestBench](https://www.testbench.com) 
 
 ## Installation
 
-**With pip** (Python 3.10–3.14 required):
+**With pip** (Python 3.11–3.15 required):
 
 ```bash
 pip install testbench-defect-service
@@ -58,6 +58,7 @@ Full documentation is available on the [TestBench Ecosystem documentation site](
 - [CLI Commands](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/cli)
 - [Clients overview](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/clients/)
 - [TestBench Integration](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/testbench-integration)
+- [Migration](https://imbus.github.io/testbench-ecosystem-documentation/testbench-defect-service/migration)
 
 ## Contributing
 

@@ -17,6 +17,17 @@ components:
       scheme: basic
 
   schemas:
+    SyncHookError:
+      type: object
+      properties:
+        description:
+          type: string
+        status:
+          type: integer
+        message:
+          type: string
+        protocol:
+          $ref: "#/components/schemas/Protocol"
     Login:
       type: object
       required: [username, password]
@@ -600,6 +611,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DefectWithAttributes"
+        "404":
+          description: The project or the defect does not exist
+        "409":
+          description: Several rows carry the defect ID, so none of them is shown
+        "422":
+          description: The defect's row exists but is not imported; the message says why
 
   /projects/udfs:
     get:
@@ -648,6 +665,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Protocol"
+        "424":
+          description: >-
+            The configured hook could not be run, failed or timed out. The sync must not
+            go on; `protocol` holds the errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncHookError"
 
   /projects/{project}/sync/after:
     post:
@@ -680,6 +705,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Protocol"
+        "424":
+          description: >-
+            The configured hook could not be run, failed or timed out. The sync must not
+            go on; `protocol` holds the errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncHookError"
 
   /supports-changes-timestamps:
     get:

@@ -10,6 +10,7 @@ from testbench_defect_service.clients.excel.config import (
     ProjectConfig,
     Transition,
     _normalize_legacy_excel_config,
+    control_field_names_match,
 )
 
 
@@ -64,15 +65,33 @@ class TestControlFieldTransitions:
 
         assert len(control_field.transitions) == 1
 
-    def test_class_name_still_normalizes_to_classification(self) -> None:
+    def test_class_name_is_kept_as_configured(self) -> None:
+        """TestBench sends the control field name back as the sync attribute. A project set up
+        against the legacy connector sends `class`, so the name must not be rewritten."""
         control_field = ControlFields(
-            name="class",
+            name=" class ",
             column_number=6,
             values=["Crash", "Other"],
             transitions=[Transition(from_state="Crash", to_state="Other")],
         )
 
-        assert control_field.name == "classification"
+        assert control_field.name == "class"
+
+    @pytest.mark.parametrize(
+        ("attribute", "field_name", "expected"),
+        [
+            ("status", "status", True),
+            ("class", "class", True),
+            ("class", "classification", True),
+            ("classification", "class", True),
+            ("status", "classification", False),
+            (None, "class", False),
+        ],
+    )
+    def test_class_and_classification_address_the_same_control_field(
+        self, attribute: str | None, field_name: str, expected: bool
+    ) -> None:
+        assert control_field_names_match(attribute, field_name) is expected
 
 
 @pytest.mark.unit
@@ -110,7 +129,7 @@ class TestLegacyTransitionNormalization:
         assert by_name["priority"]["transitions"] == [{"from_state": "Low", "to_state": "High"}]
         assert len(by_name["status"]["transitions"]) == 2
 
-    def test_class_prefix_normalizes_to_classification(self) -> None:
+    def test_class_prefix_stays_class(self) -> None:
         data = {
             "controlFields": "class",
             "class.columnNo": "6",
@@ -121,9 +140,41 @@ class TestLegacyTransitionNormalization:
         normalized = _normalize_legacy_excel_config(data)
 
         by_name = {field["name"]: field for field in normalized["control_fields"]}
-        assert by_name["classification"]["transitions"] == [
+        assert by_name["class"]["transitions"] == [{"from_state": "Crash", "to_state": "Other"}]
+
+    def test_class_transitions_reach_a_field_named_classification(self) -> None:
+        data = {
+            "control_fields": [
+                {"name": "classification", "column_number": 6, "values": ["Crash", "Other"]}
+            ],
+            "class.transition1": "Crash-Other",
+        }
+
+        normalized = _normalize_legacy_excel_config(data)
+
+        assert normalized["control_fields"][0]["transitions"] == [
             {"from_state": "Crash", "to_state": "Other"}
         ]
+
+    def test_state_keyed_transitions_go_to_the_field_status_controlfield_name_names(self) -> None:
+        """`Open` is a value of both fields; the connector read `<state>.transitionN` only
+        for the field `status.controlfield.name` names, wherever it sits in the list."""
+        data = {
+            "controlFields": "phase,state",
+            "phase.columnNo": "4",
+            "phase.value": "Open,Closed",
+            "state.columnNo": "5",
+            "state.value": "Open,Closed",
+            "status.controlfield.name": "state",
+            "Open.transition.number": "1",
+            "Open.transition1": "Open-Closed",
+        }
+
+        normalized = _normalize_legacy_excel_config(data)
+
+        by_name = {field["name"]: field for field in normalized["control_fields"]}
+        assert by_name["state"]["transitions"] == [{"from_state": "Open", "to_state": "Closed"}]
+        assert "transitions" not in by_name["phase"]
 
     def test_transition_number_key_is_not_parsed_as_a_transition(self) -> None:
         normalized = _normalize_legacy_excel_config(self._legacy_data())
@@ -390,3 +441,308 @@ class TestLegacyCompositeKeysOnProjectConfig:
 
         assert project_config.control_fields is None
         assert project_config.udfs is None
+
+
+@pytest.mark.unit
+class TestLegacyCommandNormalization:
+    """`presync.<type>.command` / `postsync.<type>.command`, as the DMProxy connector had them."""
+
+    def test_command_keys_become_the_commands_table(self) -> None:
+        data = {
+            "presync.manual.command": r'"C:\hooks\export.bat" "%1"',
+            "postsync.scheduled.command": r"C:\hooks\notify.bat",
+            "presync.partial.command": "",
+        }
+
+        normalized = _normalize_legacy_excel_config(data)
+
+        assert normalized["commands"] == {
+            "presync": {"manual": r'"C:\hooks\export.bat" "%1"'},
+            "postsync": {"scheduled": r"C:\hooks\notify.bat"},
+        }
+
+    def test_an_explicit_commands_table_wins(self) -> None:
+        data = {
+            "commands": {"presync": {"manual": "new.bat"}},
+            "presync.manual.command": "old.bat",
+        }
+
+        normalized = _normalize_legacy_excel_config(data)
+
+        assert normalized["commands"] == {"presync": {"manual": "new.bat"}}
+
+    def test_commands_reach_the_global_and_the_project_model(self, tmp_path: Path) -> None:
+        data = {"excelFilePath": str(tmp_path), "postsync.partial.command": "notify.bat"}
+
+        config = ExcelDefectClientConfig.model_validate(data)
+        project = ProjectConfig.model_validate({"postsync.partial.command": "notify.bat"})
+
+        assert config.commands is not None
+        assert config.commands.postsync is not None
+        assert config.commands.postsync.partial == "notify.bat"
+        assert project.commands is not None
+        assert project.commands.postsync is not None
+        assert project.commands.postsync.partial == "notify.bat"
+
+    def test_no_command_keys_leave_commands_unset(self, tmp_path: Path) -> None:
+        config = ExcelDefectClientConfig.model_validate({"excelFilePath": str(tmp_path)})
+
+        assert config.commands is None
+
+
+_XLS_DECISION_CASES = [
+    # file type, readonly as configured (missing = not set), accepted?
+    (".xls", {}, False),
+    (".xls", {"readonly": False}, False),
+    (".xls", {"readonly": True}, True),
+    (".xlsx", {}, True),
+    (".xlsx", {"readonly": False}, True),
+    (".csv", {}, True),
+    (".tsv", {"readonly": True}, True),
+]
+
+
+@pytest.mark.unit
+class TestXlsNeedsAnExplicitReadonly:
+    """.xls can only be read. That is fine, but only as a decision somebody made."""
+
+    @pytest.mark.parametrize(("file_type", "readonly", "accepted"), _XLS_DECISION_CASES)
+    def test_global_config(self, file_type: str, readonly: dict, accepted: bool) -> None:
+        def build() -> ExcelDefectClientConfig:
+            return ExcelDefectClientConfig.model_validate(
+                {"excel_file_path": "defects", "file_type": file_type, **readonly}
+            )
+
+        if accepted:
+            build()
+        else:
+            with pytest.raises(ValidationError, match="client_config"):
+                build()
+
+    @pytest.mark.parametrize(("file_type", "readonly", "accepted"), _XLS_DECISION_CASES)
+    def test_project_block(self, file_type: str, readonly: dict, accepted: bool) -> None:
+        def build() -> ExcelDefectClientConfig:
+            return ExcelDefectClientConfig(
+                excel_file_path=Path("defects"),
+                file_type=".xlsx",
+                projects={
+                    "legacy": ProjectConfig.model_validate({"file_type": file_type, **readonly})
+                },
+            )
+
+        if accepted:
+            build()
+        else:
+            with pytest.raises(ValidationError, match="project 'legacy'"):
+                build()
+
+    def test_a_project_inherits_the_global_readonly(self) -> None:
+        ExcelDefectClientConfig(
+            excel_file_path=Path("defects"),
+            readonly=True,
+            projects={"legacy": ProjectConfig(file_type=".xls")},
+        )
+
+    def test_a_project_inherits_the_global_file_type(self) -> None:
+        with pytest.raises(ValidationError, match=r"project 'writer'.*cannot be written"):
+            ExcelDefectClientConfig(
+                excel_file_path=Path("defects"),
+                file_type=".xls",
+                readonly=True,
+                projects={"writer": ProjectConfig(readonly=False)},
+            )
+
+    def test_the_legacy_spelling_counts_as_a_decision(self) -> None:
+        config = ExcelDefectClientConfig.model_validate(
+            {"excelFilePath": "defects", "fileType": "xls", "readOnly": "true"}
+        )
+
+        assert config.file_type == ".xls"
+        assert config.explicit_readonly is True
+
+    def test_the_message_names_both_ways_out(self) -> None:
+        with pytest.raises(ValidationError) as excinfo:
+            ExcelDefectClientConfig(excel_file_path=Path("defects"), file_type=".xls")
+
+        message = str(excinfo.value)
+        assert "readonly = true" in message
+        assert "migrate workbook" in message
+
+    def test_an_unknown_file_type_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="file_type"):
+            ExcelDefectClientConfig.model_validate(
+                {"excel_file_path": "defects", "file_type": ".ods"}
+            )
+
+    def test_a_project_file_spells_readonly_as_the_legacy_connector_did(self) -> None:
+        assert ProjectConfig.model_validate({"readOnly": "true"}).readonly is True
+
+
+def _legacy_config(**properties: str) -> ExcelDefectClientConfig:
+    return ExcelDefectClientConfig.model_validate({"excelFilePath": "defects", **properties})
+
+
+@pytest.mark.unit
+class TestAProjectCannotSwitchChangeTimestamps:
+    """TestBench asks once, for the whole client, whether defects carry change timestamps."""
+
+    @pytest.mark.parametrize(
+        ("global_column", "project_column", "accepted"),
+        [(5, 0, False), (0, 5, False), (5, 7, True), (0, 0, True), (5, None, True)],
+    )
+    def test_project_block(
+        self, global_column: int, project_column: int | None, accepted: bool
+    ) -> None:
+        def build() -> ExcelDefectClientConfig:
+            return ExcelDefectClientConfig(
+                excel_file_path=Path("defects"),
+                lastedit_column_no=global_column,
+                projects={"other": ProjectConfig(lastedit_column_no=project_column)},
+            )
+
+        if accepted:
+            build()
+        else:
+            with pytest.raises(ValidationError, match=r"project 'other'.*lastedit_column_no"):
+                build()
+
+
+@pytest.mark.unit
+def test_default_attributes_name_only_fields_the_client_produces() -> None:
+    config = ExcelDefectClientConfig(excel_file_path=Path("defects"))
+
+    assert config.attributes == ["title", "status"]
+
+
+@pytest.mark.unit
+class TestLegacyControlFieldsAsTheConnectorReadThem:
+    def test_a_listed_field_without_a_column_is_an_error_naming_it(self) -> None:
+        """The connector refused to start; dropping `priority` lost it without a word."""
+        with pytest.raises(ValidationError, match=r"'priority\.columnNo' is not set"):
+            _legacy_config(
+                controlFields="status,priority",
+                **{"status.columnNo": "4", "status.value": "New,Done"},
+            )
+
+    def test_lists_are_split_at_the_configured_separator(self) -> None:
+        config = _legacy_config(
+            separator=";",
+            controlFields="status;priority",
+            **{
+                "status.columnNo": "4",
+                "status.value": "New;In Progress, really;Done",
+                "priority.columnNo": "5",
+                "priority.value": "High;Low",
+            },
+        )
+
+        assert [(field.name, field.values) for field in config.control_fields] == [
+            ("status", ["New", "In Progress, really", "Done"]),
+            ("priority", ["High", "Low"]),
+        ]
+
+    def test_a_comma_list_under_another_separator_says_why_it_fails(self) -> None:
+        with pytest.raises(ValidationError, match="split at the separator ';'"):
+            _legacy_config(
+                separator=";",
+                controlFields="status,priority",
+                **{"status.columnNo": "4", "priority.columnNo": "5"},
+            )
+
+    def test_without_a_separator_lists_are_split_at_commas(self) -> None:
+        config = _legacy_config(
+            controlFields="status", **{"status.columnNo": "4", "status.value": "New,Done"}
+        )
+
+        assert config.control_fields[0].values == ["New", "Done"]
+
+
+_HYPHENATED_STATES = {
+    "controlFields": "status",
+    "status.columnNo": "4",
+    "status.value": "New,In-Progress,Re-Opened,Done",
+}
+
+
+@pytest.mark.unit
+class TestLegacyTransitionsBetweenHyphenatedStates:
+    @staticmethod
+    def _transitions(**keys: str) -> list[tuple[str, str]]:
+        config = _legacy_config(**_HYPHENATED_STATES, **keys)
+        return [(t.from_state, t.to_state) for t in config.control_fields[0].transitions]
+
+    def test_a_state_keyed_transition_leaves_the_state_the_key_names(self) -> None:
+        assert self._transitions(
+            **{
+                "In-Progress.transition.number": "1",
+                "In-Progress.transition1": "In-Progress-Re-Opened",
+            }
+        ) == [("In-Progress", "Re-Opened")]
+
+    def test_a_field_keyed_transition_splits_where_both_sides_are_states(self) -> None:
+        assert self._transitions(**{"status.transition1": "In-Progress-Done"}) == [
+            ("In-Progress", "Done")
+        ]
+
+    def test_a_transition_that_fits_no_two_states_is_an_error(self) -> None:
+        with pytest.raises(ValidationError, match="'New-Closed'"):
+            self._transitions(**{"status.transition1": "New-Closed"})
+
+    def test_a_transition_without_a_hyphen_is_an_error(self) -> None:
+        with pytest.raises(ValidationError, match="'<from>-<to>'"):
+            self._transitions(**{"New.transition1": "Done"})
+
+    def test_a_transition_that_splits_two_ways_is_an_error(self) -> None:
+        with pytest.raises(ValidationError, match="more than one"):
+            _legacy_config(
+                controlFields="status",
+                **{
+                    "status.columnNo": "4",
+                    "status.value": "A,A-B,B-C,C",
+                    "status.transition1": "A-B-C",
+                },
+            )
+
+
+@pytest.mark.unit
+class TestSettingsSharedByGlobalAndProject:
+    """A project overrides the same settings as the global config, under the same spellings
+    and with the same checks - both take them from one table."""
+
+    @pytest.mark.parametrize(
+        ("key", "value", "field", "expected"),
+        [
+            ("defect.id.prefix", "BUG-", "id_prefix", "BUG-"),
+            ("defect.lastedited.columnNo", "7", "lastedit_column_no", 7),
+            ("deleteMode", "remove", "delete_mode", "remove"),
+            ("readOnly", "true", "readonly", True),
+            ("bufferMaxSizeMiB", "5", "buffer_max_size_mib", 5.0),
+        ],
+    )
+    def test_a_legacy_spelling_works_in_both(
+        self, key: str, value: str, field: str, expected: object
+    ) -> None:
+        project = ProjectConfig.model_validate({key: value})
+        global_config = ExcelDefectClientConfig.model_validate(
+            {"excel_file_path": ".", "file_type": ".csv", key: value}
+        )
+
+        assert getattr(project, field) == expected
+        assert getattr(global_config, field) == expected
+
+    def test_a_project_normalizes_its_file_type(self) -> None:
+        assert ProjectConfig.model_validate({"fileType": "TSV"}).file_type == ".tsv"
+
+    def test_a_project_refuses_a_date_format_it_cannot_translate(self) -> None:
+        with pytest.raises(ValidationError, match="not supported"):
+            ProjectConfig.model_validate({"simpleDateFormat": "yyyy-MM-dd Z"})
+
+    def test_a_project_leaves_every_setting_unset_by_default(self) -> None:
+        """Unset keys fall through to the global config only while they stay None."""
+        assert ProjectConfig().model_dump(exclude_none=True) == {}
+
+    def test_both_describe_a_setting_the_same_way(self) -> None:
+        global_fields = ExcelDefectClientConfig.model_fields
+        for name, field in ProjectConfig.model_fields.items():
+            assert field.description, name
+            assert field.description == global_fields[name].description, name

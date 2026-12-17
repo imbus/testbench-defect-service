@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -13,25 +13,32 @@ from testbench_defect_service.clients.excel.config import (
     ExcelDefectClientConfig,
     Transition,
 )
-from testbench_defect_service.clients.excel.utils import (
-    add_general_warning_once,
-    check_defect_transitions,
-    coerce_cell_to_string,
-    create_defect_data_frame,
+from testbench_defect_service.clients.excel.dates import (
+    to_python_datetime_format,
+)
+from testbench_defect_service.clients.excel.headers import (
     get_column_mapping_for_config,
     get_visible_sheets,
-    is_blank_cell,
-    is_blank_row,
-    logical_field_names,
-    map_and_rename_columns,
-    optional_row_value,
-    parse_boolean_udf_value,
-    read_header_columns_from_file_path,
     resolve_sheet_name,
     resolve_visible_sheet_name,
+)
+from testbench_defect_service.clients.excel.ids import (
+    next_defect_id,
+)
+from testbench_defect_service.clients.excel.utils import (
+    add_general_warning_once,
+    coerce_cell_to_string,
+    create_defect_data_frame,
+    is_blank_cell,
+    is_blank_row,
+    optional_row_value,
+    parse_boolean_udf_value,
     row_value,
     split_references,
-    to_python_datetime_format,
+)
+from testbench_defect_service.clients.excel.validation import (
+    check_defect_transitions,
+    logical_field_names,
     validate_control_fields,
 )
 from testbench_defect_service.models.defects import (
@@ -142,97 +149,6 @@ def sync_context() -> Callable[..., SyncContext]:
 
 
 # ---------------------------------------------------------------------------
-# Tests: read_header_columns_from_file_path
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-class TestReadHeaderColumnsFromFilePath:
-    def test_csv_returns_1_indexed_dict(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title,status\nD-1,Bug,Open\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_tsv_returns_correct_columns(self, tmp_path: Path) -> None:
-        tsv_file = tmp_path / "defects.tsv"
-        tsv_file.write_text("id\ttitle\tstatus\nD-1\tBug\tOpen\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(tsv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_non_default_header_line(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text(
-            "metadata\nmore metadata\nid,title,status\nD-1,Bug,Open\n",
-            encoding="utf-8",
-        )
-
-        result = read_header_columns_from_file_path(
-            csv_file, _make_csv_config(tmp_path, header_line=3)
-        )
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_trailing_empty_columns_are_stripped(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title,,\nD-1,Bug,,\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title"}
-
-    def test_xlsx_returns_correct_columns(self, tmp_path: Path) -> None:
-        xlsx_file = tmp_path / "defects.xlsx"
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        assert ws is not None
-        ws.title = "Sheet1"
-        ws.append(["id", "title", "status"])
-        ws.append(["D-1", "Bug", "Open"])
-        wb.save(xlsx_file)
-
-        result = read_header_columns_from_file_path(xlsx_file, _make_xlsx_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_unsupported_extension_raises(self, tmp_path: Path) -> None:
-        unsupported_file = tmp_path / "defects.ods"
-        unsupported_file.write_text("id,title\n", encoding="utf-8")
-
-        with pytest.raises(ValueError, match="Unsupported file format"):
-            read_header_columns_from_file_path(unsupported_file, _make_csv_config(tmp_path))
-
-    def test_header_line_beyond_file_raises(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title\n", encoding="utf-8")
-
-        with pytest.raises(ValueError, match="Header row"):
-            read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path, header_line=5))
-
-    def test_utf8_bom_is_stripped_from_first_header(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title,status\nD-1,Bug,Open\n", encoding="utf-8-sig")
-
-        result = read_header_columns_from_file_path(csv_file, _make_csv_config(tmp_path))
-
-        assert result == {1: "id", 2: "title", 3: "status"}
-
-    def test_protocol_none_does_not_raise(self, tmp_path: Path) -> None:
-        csv_file = tmp_path / "defects.csv"
-        csv_file.write_text("id,title\nD-1,Bug\n", encoding="utf-8")
-
-        result = read_header_columns_from_file_path(
-            csv_file, _make_csv_config(tmp_path), protocol=None
-        )
-
-        assert result == {1: "id", 2: "title"}
-
-
-# ---------------------------------------------------------------------------
 # Tests: get_column_mapping_for_config
 # ---------------------------------------------------------------------------
 
@@ -322,75 +238,6 @@ class TestGetColumnMappingForConfig:
         assert result is None
         assert protocol.generalErrors is not None
         assert len(protocol.generalErrors) == 3
-
-
-# ---------------------------------------------------------------------------
-# Tests: map_and_rename_columns
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-class TestMapAndRenameColumns:
-    def test_renames_columns_to_header_values(self, column_mapping_config, sync_context) -> None:
-        config = column_mapping_config()
-        ctx = sync_context()
-        header = {1: "Defect ID", 2: "Summary", 3: "Refs", 4: "Reporter", 5: "Last Edit", 6: "Desc"}
-        df = pd.DataFrame(
-            {
-                "id": ["D-1"],
-                "title": ["Bug"],
-                "references": ["R-1"],
-                "reporter": ["Alice"],
-                "lastEdited": ["2024-01-01"],
-                "description": ["A bug"],
-            }
-        )
-
-        result = map_and_rename_columns(ctx, config, header, df)
-
-        assert list(result.columns) == [
-            "Defect ID",
-            "Summary",
-            "Refs",
-            "Reporter",
-            "Last Edit",
-            "Desc",
-        ]
-
-    def test_df_columns_not_in_header_are_kept_unchanged(
-        self, column_mapping_config, sync_context
-    ) -> None:
-        config = column_mapping_config()
-        ctx = sync_context()
-        header = {1: "Defect ID"}
-        df = pd.DataFrame({"id": ["D-1"], "title": ["Bug"]})
-
-        result = map_and_rename_columns(ctx, config, header, df)
-
-        assert "Defect ID" in result.columns
-        assert "title" in result.columns
-
-    def test_extra_df_columns_outside_mapping_are_preserved(
-        self, column_mapping_config, sync_context
-    ) -> None:
-        config = column_mapping_config()
-        ctx = sync_context()
-        header = {1: "Defect ID", 2: "Summary", 3: "Refs", 4: "Reporter", 5: "Last Edit", 6: "Desc"}
-        df = pd.DataFrame(
-            {
-                "id": ["D-1"],
-                "title": ["Bug"],
-                "references": ["R-1"],
-                "reporter": ["Alice"],
-                "lastEdited": ["2024-01-01"],
-                "description": ["A bug"],
-                "extra": ["value"],
-            }
-        )
-
-        result = map_and_rename_columns(ctx, config, header, df)
-
-        assert "extra" in result.columns
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +443,7 @@ class TestResolveVisibleSheetName:
 
         with (
             patch(
-                "testbench_defect_service.clients.excel.utils.get_visible_sheets",
+                "testbench_defect_service.clients.excel.headers.get_visible_sheets",
                 return_value=[],
             ),
             pytest.raises(ValueError, match="No visible worksheets"),
@@ -613,7 +460,7 @@ class TestResolveVisibleSheetName:
 class TestCreateDefectDataFrame:
     def test_defect_dataframe_creation_no_udfs_no_references(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -643,7 +490,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_creation_single_reference(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -668,7 +515,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_creation_with_multiple_references(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -693,7 +540,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_creation_single_udf(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -718,7 +565,7 @@ class TestCreateDefectDataFrame:
 
     def test_defect_dataframe_with_multiple_udfs(self, tmp_path: Path):
         csv_file = tmp_path / "defects.csv"
-        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=timezone.utc)
+        time = datetime(2026, 6, 1, 9, 35, 7, 118178, tzinfo=UTC)
         defect = Defect(
             title="title",
             description="description",
@@ -996,7 +843,7 @@ class TestAddGeneralWarningOnce:
 
 
 _DUMMY_LOGIN = Login(username="", password="")
-_DUMMY_LAST_EDITED = datetime(2024, 1, 1, tzinfo=timezone.utc)
+_DUMMY_LAST_EDITED = datetime(2024, 1, 1, tzinfo=UTC)
 
 
 def _make_defect(
@@ -1221,7 +1068,7 @@ class TestCheckDefectTransitions:
         assert result is True
         assert not protocol.warnings
 
-    def test_invalid_transition_returns_false_and_adds_warning(self) -> None:
+    def test_invalid_transition_returns_false_and_adds_error(self) -> None:
         defect = _make_defect(status="Done")
         config = self._make_config_with_transitions(
             [
@@ -1234,13 +1081,15 @@ class TestCheckDefectTransitions:
         result = check_defect_transitions(defect, df, config, _make_sync_context(), protocol)
 
         assert result is False
-        assert protocol.warnings is not None
-        assert "Done" in protocol.warnings
-        warning = protocol.warnings["Done"][0]
-        assert warning.message is not None
-        assert "New" in warning.message
-        assert "Done" in warning.message
-        assert warning.code == ProtocolCode.INSERT_WARNING
+        # A refused update is an error: as a warning TestBench took it for published.
+        assert not protocol.warnings
+        assert protocol.errors is not None
+        assert "Done" in protocol.errors
+        error = protocol.errors["Done"][0]
+        assert error.message is not None
+        assert "New" in error.message
+        assert "Done" in error.message
+        assert error.code == ProtocolCode.INVALID_ATTRIBUTES
 
     def test_matching_transition_among_multiple_returns_true(self) -> None:
         defect = _make_defect(status="Done")
@@ -1272,8 +1121,8 @@ class TestCheckDefectTransitions:
         result = check_defect_transitions(defect, df, config, _make_sync_context(), protocol)
 
         assert result is False
-        assert protocol.warnings is not None
-        assert "Done" in protocol.warnings
+        assert protocol.errors is not None
+        assert "Done" in protocol.errors
 
     def test_same_status_transition_allowed_when_configured(self) -> None:
         defect = _make_defect(status="New")
@@ -1353,13 +1202,13 @@ class TestCheckDefectTransitions:
         )
 
         assert result is False
-        assert protocol.warnings is not None
-        warning = protocol.warnings["Low"][0]
-        assert warning.message is not None
-        assert "priority" in warning.message
-        assert "High" in warning.message
-        assert "Low" in warning.message
-        assert warning.code == ProtocolCode.INSERT_WARNING
+        assert protocol.errors is not None
+        error = protocol.errors["Low"][0]
+        assert error.message is not None
+        assert "priority" in error.message
+        assert "High" in error.message
+        assert "Low" in error.message
+        assert error.code == ProtocolCode.INVALID_ATTRIBUTES
 
     def test_control_field_without_transitions_allows_any_change(self) -> None:
         defect = _make_defect(priority="Low")
@@ -1481,5 +1330,51 @@ class TestCheckDefectTransitions:
         )
 
         assert rejected_result is False
-        assert rejected_protocol.warnings is not None
-        assert "InProgress" in rejected_protocol.warnings
+        assert rejected_protocol.errors is not None
+        assert "InProgress" in rejected_protocol.errors
+
+
+# ---------------------------------------------------------------------------
+# Tests: next_defect_id
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestNextDefectId:
+    @staticmethod
+    def _config(**overrides: Any) -> ExcelDefectClientConfig:
+        return _make_config([]).model_copy(update=overrides)
+
+    @pytest.mark.parametrize(
+        ("prefix", "expected"),
+        [("Bug ", "Bug 0118"), ("Bug", "Bug0118")],
+    )
+    def test_numbering_continues_across_whitespace_after_the_prefix(
+        self, prefix: str, expected: str
+    ) -> None:
+        """The legacy connector matched ids as prefix, optional whitespace, digits. A file
+        numbered `Bug 0117` must not start over at 1 because the prefix lost its space."""
+        config = self._config(id_prefix=prefix, defect_id_digit_numbers=4)
+        df = pd.DataFrame({"id": ["Bug 0112", "Bug 0117", "Other-9000", ""]})
+
+        assert next_defect_id(df, config) == expected
+
+    def test_an_empty_file_starts_at_the_configured_value(self) -> None:
+        config = self._config(
+            id_prefix="D-", defect_id_digit_numbers=3, defect_id_starting_value="42"
+        )
+
+        assert next_defect_id(pd.DataFrame({"id": []}), config) == "D-042"
+
+    def test_a_number_that_outgrows_the_digit_count_is_refused(self) -> None:
+        config = self._config(id_prefix="D-", defect_id_digit_numbers=2)
+        df = pd.DataFrame({"id": ["D-99"]})
+
+        with pytest.raises(ValueError, match="does not fit"):
+            next_defect_id(df, config)
+
+    def test_a_prefix_with_regex_characters_is_taken_literally(self) -> None:
+        config = self._config(id_prefix="A.B(", defect_id_digit_numbers=2)
+        df = pd.DataFrame({"id": ["A.B(07", "AxB(50"]})
+
+        assert next_defect_id(df, config) == "A.B(08"

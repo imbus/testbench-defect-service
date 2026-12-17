@@ -4,9 +4,12 @@ from pydantic import ValidationError
 from sanic import Sanic
 
 from testbench_defect_service.config import AppConfig
+from testbench_defect_service.docs import docs_router
 from testbench_defect_service.exceptions import (
     AppErrorHandler,
+    SyncHookError,
     handle_jira_error,
+    handle_sync_hook_error,
     handle_validation_error,
 )
 from testbench_defect_service.log import get_logging_dict, logger
@@ -29,6 +32,7 @@ def register_middlewares(app: Sanic) -> None:
 def register_exception_handlers(app: Sanic) -> None:
     """Register application exception handlers."""
     app.exception(ValidationError)(handle_validation_error)
+    app.exception(SyncHookError)(handle_sync_hook_error)
     try:
         from jira import JIRAError  # noqa: PLC0415
 
@@ -66,6 +70,11 @@ def create_app(name: str, config: AppConfig | None = None) -> Sanic:
 
     # Apply configuration after Sanic initialization
     app.update_config(config)
+    # Sanic loads sanic-ext on its own whenever it is importable. The service no longer
+    # depends on it, but an in-place upgrade (pip install --upgrade) leaves the old copy
+    # installed, and its OpenAPI blueprint then collides with the /docs routes of
+    # docs_router ("Route already registered: docs/openapi.json").
+    app.config.AUTO_EXTEND = False
 
     # Validate dependencies
     check_dependencies(app)
@@ -77,6 +86,7 @@ def create_app(name: str, config: AppConfig | None = None) -> Sanic:
     register_middlewares(app)
     register_exception_handlers(app)
     app.blueprint(router)
+    app.blueprint(docs_router)
 
     # Serve static assets
     static_path = (Path(__file__).parent / "static/swagger-ui").resolve().as_posix()
