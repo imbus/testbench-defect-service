@@ -361,7 +361,7 @@ Command-line arguments take **precedence** over configuration file settings.
 After the banner, the log names what the service is about to serve:
 
 ```text
-Starting TestBenchDefectService v0.4.0
+Starting TestBenchDefectService v1.0.0
   Reader:   Excel
   Source:   C:/defects [read-only (.xls)]
   Config:   config.toml [client_config]
