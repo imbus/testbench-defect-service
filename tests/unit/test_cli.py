@@ -1,6 +1,8 @@
 """Tests for the CLI commands that are not covered by the wizard tests."""
 
+import io
 import os
+import sys
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
@@ -676,3 +678,16 @@ def test_ctrl_c_anywhere_in_the_wizard_ends_configure(tmp_path):
 
     assert result.exit_code == 130
     assert "Configuration cancelled." in result.output
+
+
+def test_output_in_an_encoding_without_emoji_does_not_fail(monkeypatch):
+    """Redirected output on Windows is cp1252; the banners' emoji must not crash a command."""
+    raw = io.BytesIO()
+    narrow = io.TextIOWrapper(raw, encoding="cp1252", newline="\n")
+    monkeypatch.setattr(sys, "stdout", narrow)
+
+    cli_module.tolerate_narrow_output_encoding()
+    print("\N{CLOSED LOCK WITH KEY} Step 2")  # noqa: T201
+    narrow.flush()
+
+    assert raw.getvalue() == b"? Step 2\n"

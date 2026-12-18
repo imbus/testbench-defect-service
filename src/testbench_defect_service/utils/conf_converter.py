@@ -2,7 +2,7 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, NamedTuple
 
 import click
@@ -788,7 +788,13 @@ def _absolute(path: str) -> str:
     working directory instead - a different directory whenever the service runs as a Windows
     service. Resolving it here pins it to the directory ``migrate`` was run in, which is the
     one the path was written for.
+
+    A legacy configuration is a Windows configuration, so a Windows absolute path
+    (``C:\\data``, ``\\\\server\\share``) is left as written on any OS. On Linux, ``Path``
+    would read it as a relative name and put the current directory in front of it.
     """
+    if Path(path).is_absolute() or PureWindowsPath(path).is_absolute():
+        return path
     return str(Path(path).resolve())
 
 
