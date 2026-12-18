@@ -8,7 +8,34 @@ permissions:
   contents: read
 
 jobs:
+  # Runs first: everything after it uses the version in the code and the
+  # release tag that matches it.
+  match_version:
+    name: Match release to package version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.match.outputs.version }}
+      tag: ${{ steps.match.outputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Correct release tag and title to the package version
+        id: match
+        run: bash .github/scripts/match_release_version.sh
+        env:
+          VERSION_FILE: src/testbench_defect_service/__init__.py
+          TAG: ${{ github.event.release.tag_name }}
+          NAME: ${{ github.event.release.name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   build_wheel:
+    needs: match_version
     runs-on: ubuntu-latest
 
     steps:
@@ -32,6 +59,7 @@ jobs:
           if-no-files-found: error
 
   build_binaries:
+    needs: match_version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,7 +87,7 @@ jobs:
           if-no-files-found: error
 
   create_release:
-    needs: [build_wheel, build_binaries]
+    needs: [match_version, build_wheel, build_binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,7 +101,46 @@ jobs:
       - name: Upload assets to release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.match_version.outputs.tag }}
           files: release-assets/*
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The documentation is versioned with the package version, not with
+  # whatever the release was tagged.
+  trigger_docs:
+    name: Trigger ecosystem docs versioning
+    needs: match_version
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger ecosystem documentation workflow
+        env:
+          # Tool ID = repository name (must match tools.config.json in ecosystem-docs)
+          TOOL_ID: ${{ github.event.repository.name }}
+          VERSION: ${{ needs.match_version.outputs.version }}
+          TAG: ${{ needs.match_version.outputs.tag }}
+          SOURCE_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.ECOSYSTEM_DOCS_TOKEN }}
+        run: |
+          echo "Tool: ${TOOL_ID}"
+          echo "Version: ${VERSION}"
+          echo "Tag: ${TAG}"
+
+          jq -n \
+            --arg tool_id "$TOOL_ID" \
+            --arg version "$VERSION" \
+            --arg tag "$TAG" \
+            --arg source_repo "$SOURCE_REPO" \
+            '{
+              event_type: "tool-docs-release",
+              client_payload: {
+                tool_id: $tool_id,
+                version: $version,
+                tag: $tag,
+                source_repo: $source_repo
+              }
+            }' | gh api repos/${{ github.repository_owner }}/testbench-ecosystem-documentation/dispatches \
+              --method POST \
+              --input -
