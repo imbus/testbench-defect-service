@@ -43,7 +43,7 @@ if [ "$TAG" != "$WANT" ]; then
 
   gh api --method PATCH "repos/$REPO/releases/$RELEASE_ID" \
     -f tag_name="$WANT" -f target_commitish="$SHA" --silent
-  echo "Release moved to tag $WANT. The old tag '$TAG' is kept; delete it if nothing uses it."
+  echo "Release moved to tag $WANT. The old tag '$TAG' is kept."
 fi
 
 # The title must name the version as a whole, so "v.1.3.1" does not pass for 1.3.1.
