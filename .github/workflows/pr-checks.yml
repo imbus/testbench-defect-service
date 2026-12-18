@@ -1,0 +1,170 @@
+name: PR checks
+
+# Keeps main releasable: every pull request into main must produce a binary
+# and a wheel that install, run `init` and `start`, and documentation that
+# builds in the TestBench Ecosystem documentation site.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_binary:
+    name: Build binary (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Same runners as release.yaml.
+        os: [windows-2022, ubuntu-22.04, macos-15]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Build binary
+        run: python build_binary.py
+
+      # PyInstaller only logs missing modules, so a broken binary builds
+      # without an error. Running init and start is what finds them.
+      - name: Smoke-test binary (init + start)
+        run: python .github/scripts/smoke_test.py dist/testbench-defect-service/testbench-defect-service
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.os }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build_wheel:
+    name: Wheel (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Oldest and newest supported Python, and the Windows the binary targets.
+          - os: ubuntu-22.04
+            python: "3.11"
+          - os: ubuntu-22.04
+            python: "3.14"
+          - os: windows-2022
+            python: "3.13"
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: "pip"
+
+      - name: Build wheel
+        run: |
+          pip install flit
+          flit build --format wheel
+
+      # A fresh venv sees only what the wheel declares and contains, not the
+      # checkout, so missing dependencies and package data show up here.
+      - name: Install wheel into a clean venv
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          if [ -d "$RUNNER_TEMP/wheel-venv/Scripts" ]; then
+            BIN="$RUNNER_TEMP/wheel-venv/Scripts"
+          else
+            BIN="$RUNNER_TEMP/wheel-venv/bin"
+          fi
+          "$BIN/python" -m pip install --upgrade pip
+          "$BIN/python" -m pip install dist/*.whl
+          "$BIN/python" -m pip check
+          echo "WHEEL_BIN=$BIN" >> "$GITHUB_ENV"
+
+      - name: Smoke-test wheel (init + start)
+        run: python .github/scripts/smoke_test.py "$WHEEL_BIN/testbench-defect-service"
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'ubuntu-22.04' && matrix.python == '3.14'
+        with:
+          name: wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  build_docs:
+    name: Build ecosystem documentation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          path: tool
+
+      - name: Checkout TestBench Ecosystem documentation
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/testbench-ecosystem-documentation
+          path: ecosystem-docs
+          token: ${{ secrets.ECOSYSTEM_DOCS_TOKEN || github.token }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ecosystem-docs/docusaurus/package-lock.json
+
+      - name: Install documentation dependencies
+        working-directory: ecosystem-docs/docusaurus
+        run: npm ci
+
+      # Same steps as version-tool-docs.yml in the documentation repository
+      # runs on a release: copy docs/ in, cut a version, build the site.
+      - name: Add this branch's docs as a version
+        working-directory: ecosystem-docs/docusaurus
+        env:
+          TOOL_ID: ${{ github.event.repository.name }}
+        run: |
+          rm -rf "$TOOL_ID"
+          mkdir -p "$TOOL_ID"
+          cp -r ../../tool/docs/. "$TOOL_ID/"
+          npx docusaurus "docs:version:$TOOL_ID" 0.0.0-pr-check
+
+      - name: Build documentation site
+        working-directory: ecosystem-docs/docusaurus
+        env:
+          TOOL_ID: ${{ github.event.repository.name }}
+        run: |
+          set -o pipefail
+          npm run build 2>&1 | tee "$RUNNER_TEMP/docs-build.log"
+          # Broken anchors only warn. Surface those on this branch's pages
+          # (the newest version, served without a version number in its path).
+          awk -v tool="/$TOOL_ID/" '
+            /source page path = / {
+              mine = index($0, tool) && $0 !~ tool "[0-9]"
+              page = $0; sub(/.*source page path = /, "", page); sub(/:$/, "", page)
+            }
+            mine && /->/ {
+              target = $0; sub(/^ *-> *(linking to )?/, "", target)
+              print "::warning title=Broken anchor in docs::" page " links to " target
+            }
+          ' "$RUNNER_TEMP/docs-build.log"
