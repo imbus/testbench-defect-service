@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+- Commands no longer fail with `UnicodeEncodeError` on Windows when their output is
+  redirected (to a file, a pipe or a Windows service log): characters the output encoding
+  lacks, such as the emoji in the banners and the wizard, are printed as `?`.
+
 ---
 ## [1.0.0][1.0.0] 17.12.2026
 
