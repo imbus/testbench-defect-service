@@ -124,8 +124,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/testbench-ecosystem-documentation
           path: ecosystem-docs
-          token: ${{ secrets.ECOSYSTEM_DOCS_TOKEN || github.token }}
-          persist-credentials: false
+          persist-credentials: false  # a public repository, read without a token
 
       - uses: actions/setup-node@v6
         with:
